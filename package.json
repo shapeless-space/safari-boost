@@ -1,0 +1,14 @@
+{
+  "name": "safari-boost",
+  "version": "1.0.0",
+  "description": "Arc Boosts–style custom per-website colors, smart dark mode, and custom CSS for Safari on macOS",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "icons": "node scripts/generate-icons.mjs",
+    "build": "node scripts/build.mjs",
+    "sync:xcode": "node scripts/sync-xcode.mjs",
+    "test": "node --test tests/*.test.js",
+    "verify:xcode": "xcodebuild -project \"safari/Safari Boost/Safari Boost.xcodeproj\" -scheme \"Safari Boost\" -configuration Release -derivedDataPath DerivedData CODE_SIGNING_ALLOWED=NO build"
+  }
+}

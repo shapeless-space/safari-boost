@@ -1,0 +1,24 @@
+# Dependencies & build output
+node_modules/
+dist/
+
+# macOS / Xcode artifacts
+.DS_Store
+DerivedData/
+build/
+*.xcuserdata/
+xcuserdata/
+*.xcscmblueprint
+*.xccheckout
+*.moved-aside
+*.hmap
+*.ipa
+*.dSYM.zip
+*.dSYM
+*.log
+
+# Editor files
+.vscode/
+.idea/
+*.swp
+*.swo
