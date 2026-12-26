@@ -1,11 +1,9 @@
 #!/usr/bin/env node
 /**
- * Zero-dependency deterministic build pipeline for Safari Boost.
- * - Bundles ES module entrypoints (`content.js`, `background.js`, `popup.js`)
- *   into standalone MV3-compatible classic IIFE scripts.
- * - Syntax-verifies every generated bundle.
- * - Copies manifest, popup HTML/CSS, and icons into `dist/extension/`.
- * - Syncs built assets into `safari/` Xcode project Resources when present.
+ * Zero-dependency ES-module bundler for Safari Boost v2.
+ * Bundles `src/apps/content.js`, `src/apps/background.js`, and `src/apps/popup/main.js`
+ * into MV3-compatible classic IIFEs, V8 syntax-checks each bundle, copies popup/manifest/icons
+ * to `dist/extension/`, and syncs into `safari/` Xcode extension resources.
  */
 
 import fs from 'node:fs';
@@ -19,92 +17,74 @@ const ROOT = path.resolve(__dirname, '..');
 const SRC = path.join(ROOT, 'src');
 const DIST = path.join(ROOT, 'dist', 'extension');
 
-function normalizeId(filePath) {
-  return path.relative(SRC, filePath).split(path.sep).join('/');
-}
+const moduleId = (absPath) => path.relative(SRC, absPath).split(path.sep).join('/');
 
-/**
- * Lightweight ES module -> CommonJS-style factory transformer for our local `src/` modules.
- * Preserves module scope isolation while resolving all static `import` / `export` forms.
- */
 function transformModule(code, filePath, depsOut) {
   const dir = path.dirname(filePath);
-  const exportedNames = new Set();
+  const exported = new Set();
 
-  // 1. Transform static imports: `import { a, b as c } from './rel.js';`
   let out = code.replace(
     /^\s*import\s*\{([\s\S]*?)\}\s*from\s*['"]([^'"]+)['"]\s*;?/gm,
-    (_match, specifiers, rel) => {
+    (_m, specifiers, rel) => {
       const resolved = path.resolve(dir, rel);
-      const depId = normalizeId(resolved);
       depsOut.push(resolved);
-      const mappings = specifiers
+      const bindings = specifiers
         .split(',')
         .map((s) => s.trim())
         .filter(Boolean)
         .map((part) => {
-          const asMatch = part.match(/^(\w+)\s+as\s+(\w+)$/);
-          return asMatch ? `${asMatch[1]}: ${asMatch[2]}` : part;
+          const asM = part.match(/^(\w+)\s+as\s+(\w+)$/);
+          return asM ? `${asM[1]}: ${asM[2]}` : part;
         });
-      return `const { ${mappings.join(', ')} } = __require(${JSON.stringify(depId)});`;
+      return `const { ${bindings.join(', ')} } = __require(${JSON.stringify(moduleId(resolved))});`;
     }
   );
 
-  // 2. Transform `export function name(`
   out = out.replace(/^\s*export\s+(async\s+)?function\s+(\w+)/gm, (_m, asyncKw, name) => {
-    exportedNames.add(name);
+    exported.add(name);
     return `${asyncKw || ''}function ${name}`;
   });
 
-  // 3. Transform `export const|let|var NAME =`
   out = out.replace(/^\s*export\s+(const|let|var)\s+(\w+)/gm, (_m, kw, name) => {
-    exportedNames.add(name);
+    exported.add(name);
     return `${kw} ${name}`;
   });
 
-  // 4. Transform `export { a, b as c };`
-  out = out.replace(/^\s*export\s*\{([\s\S]*?)\}\s*;?/gm, (_m, specifiers) => {
-    const lines = [];
-    for (const part of specifiers.split(',').map((s) => s.trim()).filter(Boolean)) {
-      const asMatch = part.match(/^(\w+)\s+as\s+(\w+)$/);
-      if (asMatch) {
-        lines.push(`exports.${asMatch[2]} = ${asMatch[1]};`);
-      } else {
-        lines.push(`exports.${part} = ${part};`);
-      }
-    }
-    return lines.join('\n');
-  });
+  out = out.replace(/^\s*export\s*\{([\s\S]*?)\}\s*;?/gm, (_m, specifiers) =>
+    specifiers
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .map((part) => {
+        const asM = part.match(/^(\w+)\s+as\s+(\w+)$/);
+        return asM ? `exports.${asM[2]} = ${asM[1]};` : `exports.${part} = ${part};`;
+      })
+      .join('\n')
+  );
 
-  if (exportedNames.size > 0) {
-    const assigns = Array.from(exportedNames).map((name) => `exports.${name} = ${name};`);
-    out += `\n${assigns.join('\n')}\n`;
+  if (exported.size > 0) {
+    out += `\n${Array.from(exported).map((n) => `exports.${n} = ${n};`).join('\n')}\n`;
   }
-
   return out;
 }
 
 function bundleEntry(entryFile, outFile) {
-  const visited = new Map();
+  const modules = new Map();
 
   function collect(absPath) {
-    const id = normalizeId(absPath);
-    if (visited.has(id)) return;
-    visited.set(id, null);
-    const source = fs.readFileSync(absPath, 'utf8');
+    const id = moduleId(absPath);
+    if (modules.has(id)) return;
+    modules.set(id, null);
     const deps = [];
-    const transformed = transformModule(source, absPath, deps);
-    for (const dep of deps) {
-      collect(dep);
-    }
-    visited.set(id, transformed);
+    const transformed = transformModule(fs.readFileSync(absPath, 'utf8'), absPath, deps);
+    for (const dep of deps) collect(dep);
+    modules.set(id, transformed);
   }
 
   collect(entryFile);
-  const entryId = normalizeId(entryFile);
 
   const chunks = [
-    '/* Built by Safari Boost build pipeline — do not edit directly */',
+    '/* Built by Safari Boost v2 build pipeline — do not edit directly */',
     '(() => {',
     '  "use strict";',
     '  const __modules = Object.create(null);',
@@ -117,51 +97,43 @@ function bundleEntry(entryFile, outFile) {
     '  }',
   ];
 
-  for (const [id, code] of visited.entries()) {
-    chunks.push(`  __modules[${JSON.stringify(id)}] = function (module, exports, __require) {\n${code}\n  };`);
+  for (const [id, body] of modules.entries()) {
+    chunks.push(`  __modules[${JSON.stringify(id)}] = function (module, exports, __require) {\n${body}\n  };`);
   }
 
-  chunks.push(`  __require(${JSON.stringify(entryId)});`);
+  chunks.push(`  __require(${JSON.stringify(moduleId(entryFile))});`);
   chunks.push('})();\n');
 
   const bundle = chunks.join('\n');
-
-  // Compile-check the generated bundle with V8 via vm.Script (does not execute)
   new vm.Script(bundle, { filename: path.basename(outFile) });
 
   fs.mkdirSync(path.dirname(outFile), { recursive: true });
   fs.writeFileSync(outFile, bundle, 'utf8');
 }
 
-function copyDir(srcDir, destDir) {
-  fs.mkdirSync(destDir, { recursive: true });
-  for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
-    const s = path.join(srcDir, entry.name);
-    const d = path.join(destDir, entry.name);
+function copyDir(src, dest) {
+  fs.mkdirSync(dest, { recursive: true });
+  for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
+    const s = path.join(src, entry.name);
+    const d = path.join(dest, entry.name);
     if (entry.isDirectory()) copyDir(s, d);
     else fs.copyFileSync(s, d);
   }
 }
 
-function main() {
-  fs.rmSync(DIST, { recursive: true, force: true });
-  fs.mkdirSync(DIST, { recursive: true });
+fs.rmSync(DIST, { recursive: true, force: true });
+fs.mkdirSync(DIST, { recursive: true });
 
-  bundleEntry(path.join(SRC, 'content', 'index.js'), path.join(DIST, 'content.js'));
-  bundleEntry(path.join(SRC, 'background', 'index.js'), path.join(DIST, 'background.js'));
-  bundleEntry(path.join(SRC, 'popup', 'popup.js'), path.join(DIST, 'popup.js'));
+bundleEntry(path.join(SRC, 'apps', 'content.js'), path.join(DIST, 'content.js'));
+bundleEntry(path.join(SRC, 'apps', 'background.js'), path.join(DIST, 'background.js'));
+bundleEntry(path.join(SRC, 'apps', 'popup', 'main.js'), path.join(DIST, 'popup.js'));
 
-  fs.copyFileSync(path.join(SRC, 'manifest.json'), path.join(DIST, 'manifest.json'));
-  fs.copyFileSync(path.join(SRC, 'popup', 'popup.html'), path.join(DIST, 'popup.html'));
-  fs.copyFileSync(path.join(SRC, 'popup', 'popup.css'), path.join(DIST, 'popup.css'));
-
-  const iconsSrc = path.join(SRC, 'icons');
-  if (fs.existsSync(iconsSrc)) {
-    copyDir(iconsSrc, path.join(DIST, 'icons'));
-  }
-
-  console.log(`Built Safari Boost extension -> ${path.relative(ROOT, DIST)}`);
-  syncXcodeResources();
+fs.copyFileSync(path.join(SRC, 'manifest.json'), path.join(DIST, 'manifest.json'));
+fs.copyFileSync(path.join(SRC, 'apps', 'popup', 'popup.html'), path.join(DIST, 'popup.html'));
+fs.copyFileSync(path.join(SRC, 'apps', 'popup', 'popup.css'), path.join(DIST, 'popup.css'));
+if (fs.existsSync(path.join(SRC, 'icons'))) {
+  copyDir(path.join(SRC, 'icons'), path.join(DIST, 'icons'));
 }
 
-main();
+console.log(`Built Safari Boost v2 extension -> ${path.relative(ROOT, DIST)}`);
+syncXcodeResources();

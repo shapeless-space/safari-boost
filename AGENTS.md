@@ -1,17 +1,21 @@
 # AGENTS.md — Safari Boost
 
 ## Overview
-Safari Boost is a macOS Safari Web Extension providing Arc Boosts–style per-site smart color themes, dark mode, and custom CSS with first-class polish for `amazon.*`.
+Safari Boost is a macOS Safari Web Extension providing Arc Boosts–style per-site perceptual color theming, dark mode, and custom CSS with first-class polish for `amazon.*`. See [GLOSSARY.md](./GLOSSARY.md) for canonical domain terms and [docs/adr/](./docs/adr/) for key architectural decisions.
 
 ## Key Commands
 - `npm run icons` — Regenerate PNG icon assets in `src/icons/`.
-- `npm run build` — Bundle extension scripts into `dist/extension/` and sync into the Xcode project resources (`safari/Safari Boost/Safari Boost Extension/Resources/`).
-- `npm test` — Run all unit and DOM integration tests via Node's built-in test runner (`node --test`).
-- `npm run verify:xcode` — Verify the macOS Safari Web Extension builds cleanly with `xcodebuild` (unsigned CLI verification).
+- `npm run build` — Bundle ES modules into `dist/extension/` and sync into `safari/Safari Boost/Safari Boost Extension/Resources/`.
+- `npm test` — Run all unit, architecture, and seam integration tests (`node --test tests/unit/*.test.js`).
+- `npm run verify:e2e` — Run automated real-browser CDP E2E tests (Popup UI, Amazon Search/PDP, Article, `Auto` media emulation, macOS bundle sync). Pass `-- --live` to also verify live Amazon & Hacker News.
+- `npm run verify:xcode` — Verify the macOS Safari Web Extension builds cleanly with `xcodebuild`.
+- `npm run verify:all` — Run `build`, `test`, `verify:e2e`, and `verify:xcode` end-to-end.
 
 ## Architecture Conventions
-- Zero external runtime or build dependencies (pure ES modules in `src/`, bundled via `scripts/build.mjs` into browser-ready IIFE scripts for MV3 compatibility).
-- Never use naïve `filter: invert(1)` for theming. All color transformations go through OKLCH perceptual math (`src/core/color.js`), elevation palette derivation (`src/core/palette.js`), and contrast-checked mapping (`src/core/mapper.js`).
-- Keep site-specific polish rules (`src/sites/*.js`) driven by `--sb-*` CSS custom properties so every preset and custom tint re-themes the site seamlessly.
-- Every DOM mutation performed by `src/content/dom-mapper.js` must record original inline styles in a `WeakMap` and restore them completely on disable/teardown.
-- Always run `npm run build && npm test` after modifying extension source files so `safari/` resources stay in sync.
+- **Strict 4-layer DAG**: `src/foundation/` → `src/domain/` → `src/interpreters/` → `src/apps/`. Never import upward or leak DOM/browser globals into `foundation/` or `domain/`.
+- **ADTs & Interpreters over `if/else`**: Model domain variants with `defineAdt` and dispatch with exhaustive `match()`.
+- **Composition over inheritance**: Use plain frozen values, pure functions, `pipe()`, and factory functions — no `class ... extends ...`.
+- **Explicit error handling**: Return `Result` (`Ok` / `Err`) with typed error codes from all fallible operations. Avoid implicit throws and silent `catch {}` blocks.
+- **TDD at seams**: Write failing tests against public module interfaces before implementation, working in vertical slices.
+- **Never use `filter: invert(1)`**: All color remapping uses OKLCH perceptual math with WCAG AA contrast guarantees.
+- Always run `npm run build && npm test && npm run verify:e2e` after modifying extension source files.

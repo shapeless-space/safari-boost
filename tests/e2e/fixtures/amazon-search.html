@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Amazon.com : mechanical keyboard</title>
+    <style>
+      body { margin: 0; background: #ffffff; color: #0f1111; font-family: Arial, sans-serif; }
+      #navbar { background: #131921; color: #ffffff; padding: 10px 16px; display: flex; align-items: center; gap: 16px; }
+      #nav-search-bar-form { display: flex; flex: 1; background: #ffffff; border-radius: 6px; overflow: hidden; }
+      #twotabsearchtextbox { flex: 1; border: none; padding: 8px 10px; background: #ffffff; color: #111111; }
+      .nav-search-submit { background: #febd69; width: 44px; position: relative; }
+      #nav-search-submit-text { display: block; width: 100%; height: 100%; background: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><circle cx='10' cy='10' r='6' stroke='black' stroke-width='2' fill='none'/><line x1='15' y1='15' x2='21' y2='21' stroke='black' stroke-width='2'/></svg>") center/20px no-repeat; }
+      #nav-search-submit-button { width: 100%; height: 100%; opacity: 1; background: transparent; border: none; cursor: pointer; }
+      .layout { display: grid; grid-template-columns: 220px 1fr; gap: 16px; padding: 16px; }
+      .filter-row { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+      .a-icon-checkbox { display: inline-block; width: 16px; height: 16px; background: #ffffff url("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg==") no-repeat; border: 1px solid #888; }
+      .s-result-item .s-card-container { display: flex; gap: 16px; padding: 16px; background: #ffffff; border: 1px solid #f0f0f0; }
+      .s-product-image-container { width: 200px; height: 150px; background: #f7f7f7; display: flex; align-items: center; justify-content: center; }
+      .s-product-image-container .inner-wrap { background: #f7f7f7; padding: 8px; }
+      img.s-image { width: 160px; height: 120px; background: #ffffff; }
+      .a-icon-star-small { color: #de7921; font-weight: bold; }
+      .a-price { color: #0f1111; font-size: 22px; font-weight: bold; }
+      .savingsPercentage { color: #cc0c39; font-weight: bold; margin-left: 8px; }
+      .a-button-primary { display: inline-block; background: #ffd814; border: 1px solid #fcd200; border-radius: 999px; padding: 6px 18px; }
+      .a-button-primary .a-button-inner { background: #ffd814; }
+      .a-button-primary .a-button-text { color: #0f1111; font-weight: 600; }
+    </style>
+  </head>
+  <body>
+    <header id="navbar">
+      <div class="nav-logo">amazon</div>
+      <form id="nav-search-bar-form">
+        <input id="twotabsearchtextbox" type="text" value="mechanical keyboard" />
+        <div class="nav-search-submit">
+          <span id="nav-search-submit-text" class="nav-search-submit-text nav-sprite">
+            <input id="nav-search-submit-button" type="submit" value="Go" />
+          </span>
+        </div>
+      </form>
+    </header>
+    <div id="search" class="layout">
+      <aside>
+        <div class="filter-row">
+          <label><input type="checkbox" style="display:none" /><i class="a-icon a-icon-checkbox"></i> Keychron</label>
+        </div>
+        <div class="filter-row">
+          <label><input type="checkbox" checked style="display:none" /><i class="a-icon a-icon-checkbox"></i> Redragon</label>
+        </div>
+      </aside>
+      <main>
+        <div class="s-result-item" data-component-type="s-search-result">
+          <div class="s-card-container">
+            <div class="s-product-image-container">
+              <div class="inner-wrap">
+                <img class="s-image" alt="Keyboard" src="data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='120'><rect width='160' height='120' fill='white'/><rect x='20' y='35' width='120' height='50' rx='6' fill='%23222'/></svg>" />
+              </div>
+            </div>
+            <div>
+              <h2><a href="/dp/B0CF3VGQFL" style="color:#0f1111">Redragon Mechanical Gaming Keyboard Wired</a></h2>
+              <div><i class="a-icon-star-small">★★★★★</i> <span>(7,026)</span></div>
+              <div>
+                <span class="a-price">$29.99</span>
+                <span class="savingsPercentage">-30%</span>
+              </div>
+              <div style="margin-top: 10px;">
+                <span class="a-button a-button-primary">
+                  <span class="a-button-inner"><span class="a-button-text">Add to cart</span></span>
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </main>
+    </div>
+  </body>
+</html>

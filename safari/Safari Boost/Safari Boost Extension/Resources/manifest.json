@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Safari Boost",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "Arc Boosts–style custom per-website colors, smart perceptual dark mode, and custom CSS for Safari — with first-class polish for Amazon.",
   "icons": {
     "16": "icons/icon-16.png",

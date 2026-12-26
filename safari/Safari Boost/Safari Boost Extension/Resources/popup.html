@@ -8,7 +8,6 @@
   </head>
   <body>
     <div id="app" class="app">
-      <!-- Top Header -->
       <header class="header">
         <div class="site-meta">
           <div class="site-title-row">
@@ -16,109 +15,91 @@
             <h1 class="site-host" id="site-host">Loading…</h1>
             <span class="site-badge hidden" id="site-badge">Amazon Polish</span>
           </div>
-          <div class="scope-row" id="scope-row">
-            <button type="button" class="scope-pill hidden" id="scope-toggle" title="Switch between matching all regional domains or only this exact hostname">
+          <div class="scope-row">
+            <button type="button" class="scope-pill hidden" id="scope-toggle" title="Switch between regional domain family and exact host">
               Scope: <strong id="scope-label">amazon.*</strong>
             </button>
-            <span class="contrast-pill" id="contrast-pill" title="Live WCAG text-to-background contrast ratio">AAA · 14.2:1</span>
+            <span class="contrast-pill" id="contrast-pill" title="Live WCAG text-to-background contrast ratio">AAA · 16.6:1</span>
           </div>
         </div>
         <label class="switch" title="Enable Safari Boost for this site">
           <input type="checkbox" id="toggle-enabled" />
-          <span class="switch-track">
-            <span class="switch-thumb"></span>
-          </span>
+          <span class="switch-track"><span class="switch-thumb"></span></span>
         </label>
       </header>
 
-      <!-- Restricted page banner -->
       <div class="notice hidden" id="restricted-notice">
-        Safari Boost can’t theme Safari internal pages. Open any website (like <strong>amazon.com</strong>) to customize its palette.
+        Safari Boost can’t theme internal Safari pages. Open any website (like <strong>amazon.com</strong>) to customize its palette.
       </div>
 
-      <!-- Mode Segmented Control -->
       <div class="mode-bar" role="radiogroup" aria-label="Theme polarity">
         <button type="button" class="mode-btn" data-mode="dark">Dark</button>
         <button type="button" class="mode-btn" data-mode="auto">Auto</button>
         <button type="button" class="mode-btn" data-mode="light">Light</button>
       </div>
 
-      <!-- Navigation Tabs -->
       <nav class="tabs" role="tablist">
         <button type="button" class="tab-btn active" data-tab="colors" role="tab">Colors</button>
         <button type="button" class="tab-btn" data-tab="css" role="tab">Custom CSS</button>
         <button type="button" class="tab-btn" data-tab="sites" role="tab">Sites</button>
       </nav>
 
-      <!-- COLORS TAB -->
       <section class="panel active" id="panel-colors" data-panel="colors">
-        <!-- Arc-style 2D Color / Tint Pad -->
         <div class="section">
           <div class="section-head">
             <span class="section-label">2D Tint Pad</span>
             <button type="button" class="text-btn" id="btn-neutral-tint">Neutral</button>
           </div>
           <div class="tint-pad-wrap" id="tint-pad-wrap">
-            <canvas id="tint-pad" width="324" height="100"></canvas>
+            <canvas id="tint-pad" width="324" height="96"></canvas>
             <div class="tint-puck" id="tint-puck" aria-hidden="true"></div>
           </div>
         </div>
 
-        <!-- Presets Strip -->
         <div class="section">
           <div class="section-head">
             <span class="section-label">Presets</span>
-            <span class="section-hint" id="preset-name">Obsidian</span>
+            <span class="section-hint" id="preset-name">Amazon Gold</span>
           </div>
           <div class="preset-grid" id="preset-grid"></div>
         </div>
 
-        <!-- Direct Color Pickers -->
         <div class="section">
           <div class="section-head">
             <span class="section-label">Palette Tokens</span>
           </div>
           <div class="swatch-grid">
             <label class="swatch-card">
-              <span class="swatch-input-wrap">
-                <input type="color" id="color-background" />
-              </span>
+              <span class="swatch-input-wrap"><input type="color" id="color-background" /></span>
               <span class="swatch-meta">
                 <span class="swatch-name">Canvas</span>
-                <code class="swatch-hex" id="hex-background">#111216</code>
+                <code class="swatch-hex" id="hex-background">#111419</code>
               </span>
             </label>
             <label class="swatch-card">
-              <span class="swatch-input-wrap">
-                <input type="color" id="color-surface" />
-              </span>
+              <span class="swatch-input-wrap"><input type="color" id="color-surface" /></span>
               <span class="swatch-meta">
                 <span class="swatch-name">Surface</span>
-                <code class="swatch-hex" id="hex-surface">#191b22</code>
+                <code class="swatch-hex" id="hex-surface">#191e26</code>
               </span>
             </label>
             <label class="swatch-card">
-              <span class="swatch-input-wrap">
-                <input type="color" id="color-text" />
-              </span>
+              <span class="swatch-input-wrap"><input type="color" id="color-text" /></span>
               <span class="swatch-meta">
                 <span class="swatch-name">Text</span>
-                <code class="swatch-hex" id="hex-text">#edeff5</code>
+                <code class="swatch-hex" id="hex-text">#f1f3f6</code>
               </span>
             </label>
             <label class="swatch-card">
-              <span class="swatch-input-wrap">
-                <input type="color" id="color-accent" />
-              </span>
+              <span class="swatch-input-wrap"><input type="color" id="color-accent" /></span>
               <span class="swatch-meta">
                 <span class="swatch-name">Accent</span>
-                <code class="swatch-hex" id="hex-accent">#7c8cff</code>
+                <code class="swatch-hex" id="hex-accent">#f5a623</code>
               </span>
             </label>
           </div>
         </div>
 
-        <!-- Sliders -->
         <div class="section sliders">
           <div class="slider-row">
             <div class="slider-head">
@@ -153,7 +134,6 @@
         </footer>
       </section>
 
-      <!-- CUSTOM CSS TAB -->
       <section class="panel" id="panel-css" data-panel="css">
         <div class="section">
           <div class="section-head">
@@ -174,7 +154,6 @@
         </div>
       </section>
 
-      <!-- SITES TAB -->
       <section class="panel" id="panel-sites" data-panel="sites">
         <div class="section">
           <label class="global-card">

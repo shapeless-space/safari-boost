@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 /**
- * Syncs built extension assets from `dist/extension/` into the macOS Xcode project's
- * Safari Web Extension Resources directory (and updates macOS AppIcon PNGs if present).
+ * Syncs built extension files from `dist/extension/` into the Xcode extension Resources folder.
  */
 
 import fs from 'node:fs';
@@ -13,7 +12,7 @@ const ROOT = path.resolve(__dirname, '..');
 const DIST_EXT = path.join(ROOT, 'dist', 'extension');
 const SAFARI_DIR = path.join(ROOT, 'safari');
 
-function findExtensionResourcesDirs(baseDir) {
+export function findExtensionResourcesDirs(baseDir = SAFARI_DIR) {
   if (!fs.existsSync(baseDir)) return [];
   const matches = [];
   const walk = (dir) => {
@@ -24,9 +23,7 @@ function findExtensionResourcesDirs(baseDir) {
           matches.push(full);
           continue;
         }
-        if (entry.name !== 'DerivedData' && !entry.name.endsWith('.xcodeproj')) {
-          walk(full);
-        }
+        if (entry.name !== 'DerivedData' && !entry.name.endsWith('.xcodeproj')) walk(full);
       }
     }
   };
@@ -34,16 +31,13 @@ function findExtensionResourcesDirs(baseDir) {
   return matches;
 }
 
-function copyDirRecursive(src, dest) {
+function copyDir(src, dest) {
   fs.mkdirSync(dest, { recursive: true });
   for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
-    const srcPath = path.join(src, entry.name);
-    const destPath = path.join(dest, entry.name);
-    if (entry.isDirectory()) {
-      copyDirRecursive(srcPath, destPath);
-    } else {
-      fs.copyFileSync(srcPath, destPath);
-    }
+    const s = path.join(src, entry.name);
+    const d = path.join(dest, entry.name);
+    if (entry.isDirectory()) copyDir(s, d);
+    else fs.copyFileSync(s, d);
   }
 }
 
@@ -51,13 +45,9 @@ export function syncXcodeResources() {
   if (!fs.existsSync(DIST_EXT)) {
     throw new Error(`Missing built extension directory: ${DIST_EXT}. Run npm run build first.`);
   }
-  const targets = findExtensionResourcesDirs(SAFARI_DIR);
-  if (targets.length === 0) {
-    console.log('No Xcode extension Resources directory found under safari/ yet (skipping sync).');
-    return [];
-  }
+  const targets = findExtensionResourcesDirs();
   for (const target of targets) {
-    copyDirRecursive(DIST_EXT, target);
+    copyDir(DIST_EXT, target);
     console.log(`Synced dist/extension -> ${path.relative(ROOT, target)}`);
   }
   return targets;

@@ -1,0 +1,150 @@
+/**
+ * Content script entrypoint (`document_start`).
+ * Pure composition of domain resolvers + DOM, Storage, and Runtime interpreters.
+ */
+
+import { match } from '../foundation/adt.js';
+import { isOk } from '../foundation/result.js';
+import { resolveBoostForHost } from '../domain/boost.js';
+import { resolveTheme } from '../domain/palette.js';
+import { compileRenderPlan } from '../domain/plan.js';
+import { formatScopeKey, normalizeHostname, recommendedScopeForHost } from '../domain/scope.js';
+import { resolveSiteProfile } from '../domain/site-profile.js';
+import { createDomInterpreter } from '../interpreters/dom-interpreter.js';
+import {
+  createBrowserDomPort,
+  createBrowserStoragePort,
+  createSessionFastCachePort,
+  getExtensionApi,
+} from '../interpreters/ports.js';
+import { createRuntimeInterpreter } from '../interpreters/runtime-interpreter.js';
+import { createStorageInterpreter } from '../interpreters/storage-interpreter.js';
+
+function bootContentScript() {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return;
+  const hostname = normalizeHostname(window.location && window.location.hostname);
+  if (!hostname) return;
+
+  const domPort = createBrowserDomPort(document, window);
+  const dom = createDomInterpreter(domPort);
+  const storage = createStorageInterpreter(createBrowserStoragePort(), createSessionFastCachePort(window));
+  const siteProfile = resolveSiteProfile(hostname);
+  const ext = getExtensionApi();
+
+  let currentBoost = null;
+  let matchedScopeKey = formatScopeKey(recommendedScopeForHost(hostname));
+  let isPreviewing = false;
+
+  function applyBoost(boost, { persistCache = true } = {}) {
+    currentBoost = boost;
+    if (persistCache) storage.writeFastCache(hostname, boost);
+
+    const resolution = resolveTheme(boost, { systemPrefersDark: domPort.win.prefersDark() });
+    const plan = compileRenderPlan(resolution, siteProfile, boost ? boost.customCss : '', {
+      hasBody: Boolean(document.body),
+    });
+    dom.execute(plan);
+  }
+
+  function applyBook(book) {
+    const matched = resolveBoostForHost(book, hostname);
+    match(matched, {
+      Matched: ({ scope, boost }) => {
+        matchedScopeKey = formatScopeKey(scope);
+        applyBoost(boost, { persistCache: true });
+      },
+      Unmatched: () => {
+        matchedScopeKey = formatScopeKey(recommendedScopeForHost(hostname));
+        applyBoost(null, { persistCache: true });
+      },
+    });
+  }
+
+  // 1. Synchronous zero-FOUC early paint from fast-cache before first frame
+  const cached = storage.readFastCache(hostname);
+  if (isOk(cached) && cached.value.enabled) {
+    if (document.documentElement) {
+      applyBoost(cached.value, { persistCache: false });
+    } else if (typeof window.MutationObserver === 'function') {
+      const earlyObs = new window.MutationObserver(() => {
+        if (document.documentElement) {
+          earlyObs.disconnect();
+          if (!isPreviewing) applyBoost(cached.value, { persistCache: false });
+        }
+      });
+      earlyObs.observe(document, { childList: true });
+    }
+  }
+
+  // 2. Async reconcile with authoritative browser.storage.local BoostBook
+  storage.loadBoostBook().then((res) => {
+    if (!isPreviewing && isOk(res)) {
+      applyBook(res.value);
+    }
+  });
+
+  // 3. Upgrade early paint to full DOM remapping once body is parsed
+  const onDomReady = () => {
+    if (currentBoost && currentBoost.enabled) {
+      applyBoost(currentBoost, { persistCache: false });
+    }
+  };
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', onDomReady, { once: true });
+  } else {
+    onDomReady();
+  }
+
+  // 4. Follow macOS system appearance live when Polarity is Auto
+  domPort.win.onSystemSchemeChange(() => {
+    if (currentBoost && currentBoost.enabled && currentBoost.polarity._tag === 'Auto') {
+      applyBoost(currentBoost, { persistCache: false });
+    }
+  });
+
+  // 5. React to cross-tab storage updates
+  storage.subscribeChanges((book) => {
+    isPreviewing = false;
+    applyBook(book);
+  });
+
+  // 6. Interpret live RuntimeCommands from Popup UI via ADT match
+  if (ext && ext.runtime && ext.runtime.onMessage) {
+    const runtime = createRuntimeInterpreter({
+      onPreviewBoost: (boost) => {
+        isPreviewing = true;
+        applyBoost(boost, { persistCache: false });
+        return { ok: true, active: dom.isActive() };
+      },
+      onApplyBoost: (boost) => {
+        isPreviewing = false;
+        applyBoost(boost, { persistCache: true });
+        return { ok: true, active: dom.isActive() };
+      },
+      onResetBoost: () => {
+        isPreviewing = false;
+        applyBoost(null, { persistCache: true });
+        return { ok: true, active: false };
+      },
+      onQueryPageStatus: () => ({
+        ok: true,
+        hostname,
+        siteProfileId: siteProfile.id,
+        matchedScopeKey,
+        active: dom.isActive(),
+        systemPrefersDark: domPort.win.prefersDark(),
+      }),
+    });
+
+    ext.runtime.onMessage.addListener((rawMessage, _sender, sendResponse) => {
+      const handled = runtime.handleRawMessage(rawMessage);
+      match(handled, {
+        Ok: ({ value }) => sendResponse(value),
+        Err: ({ error }) => sendResponse({ ok: false, error }),
+      });
+      return false;
+    });
+  }
+}
+
+bootContentScript();
