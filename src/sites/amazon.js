@@ -27,13 +27,34 @@ export const amazonAdapter = {
       cls.contains('a-icon-star-mini') ||
       cls.contains('a-icon-star-medium') ||
       cls.contains('a-icon-prime') ||
+      cls.contains('a-icon-checkbox') ||
+      cls.contains('nav-search-submit') ||
+      cls.contains('nav-search-submit-text') ||
       cls.contains('s-product-image-container') ||
-      cls.contains('s-image')
+      cls.contains('s-image') ||
+      cls.contains('a-button-primary')
     ) {
       return true;
     }
+    if (
+      (cls.contains('a-button-inner') || cls.contains('a-button-text') || cls.contains('a-button-input')) &&
+      element.closest &&
+      element.closest('.a-button-primary')
+    ) {
+      return true;
+    }
+    if (element.closest && element.closest('.s-product-image-container, #imgTagWrapperId')) {
+      return true;
+    }
     const id = element.id || '';
-    if (id === 'imgTagWrapperId' || id === 'landingImage') {
+    if (
+      id === 'imgTagWrapperId' ||
+      id === 'landingImage' ||
+      id === 'nav-search-submit-button' ||
+      id === 'nav-search-submit-text' ||
+      id === 'add-to-cart-button' ||
+      id === 'buy-now-button'
+    ) {
       return true;
     }
     return false;
@@ -113,10 +134,19 @@ ${root} #searchDropdownBox {
   border-right: 1px solid var(--sb-border-subtle) !important;
 }
 
-${root} #nav-search-submit-button,
 ${root} .nav-search-submit {
   background-color: var(--sb-accent) !important;
-  color: var(--sb-accent-text) !important;
+  border-color: transparent !important;
+  border-radius: 0 7px 7px 0 !important;
+}
+
+${root} #nav-search-submit-text {
+  background-color: transparent !important;
+}
+
+${root} #nav-search-submit-button {
+  background-color: transparent !important;
+  color: transparent !important;
   border-color: transparent !important;
 }
 
@@ -187,6 +217,46 @@ ${root}[data-safari-boost-product-frames="on"] #main-image-container .imgTagWrap
   border: 1px solid var(--sb-border-subtle) !important;
 }
 
+${root}[data-safari-boost-product-frames="on"] .s-product-image-container a,
+${root}[data-safari-boost-product-frames="on"] .s-product-image-container div,
+${root}[data-safari-boost-product-frames="on"] .s-product-image-container span {
+  background-color: transparent !important;
+}
+
+/* Blend pure-white studio JPEG cutouts seamlessly into the matte product frame */
+${root}[data-safari-boost-product-frames="on"] img.s-image,
+${root}[data-safari-boost-product-frames="on"] #landingImage,
+${root}[data-safari-boost-product-frames="on"] #imgTagWrapperId img {
+  mix-blend-mode: multiply !important;
+}
+
+/* Sidebar filter checkboxes: replace white light-mode sprite boxes with crisp themed checkboxes */
+${root} .a-icon-checkbox {
+  background-image: none !important;
+  background-color: var(--sb-bg2) !important;
+  border: 1.5px solid var(--sb-border-strong) !important;
+  border-radius: 4px !important;
+  box-sizing: border-box !important;
+  position: relative !important;
+}
+
+${root} input[type="checkbox"]:checked + .a-icon-checkbox {
+  background-color: var(--sb-accent) !important;
+  border-color: var(--sb-accent) !important;
+}
+
+${root} input[type="checkbox"]:checked + .a-icon-checkbox::after {
+  content: "" !important;
+  position: absolute !important;
+  left: 4px !important;
+  top: 1px !important;
+  width: 4px !important;
+  height: 8px !important;
+  border: solid var(--sb-accent-text) !important;
+  border-width: 0 2px 2px 0 !important;
+  transform: rotate(45deg) !important;
+}
+
 /* Buy Box & Price Blocks */
 ${root} #desktop_buybox,
 ${root} #buybox,
@@ -227,7 +297,9 @@ ${root} #availability .a-color-success {
 }
 
 ${root} .a-color-secondary,
-${root} .a-color-tertiary {
+${root} .a-color-tertiary,
+${root} #contextualIngressPtLabel,
+${root} #contextualIngressPtLabel_deliveryShortLine {
   color: var(--sb-text-secondary) !important;
 }
 

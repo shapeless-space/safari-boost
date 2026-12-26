@@ -122,11 +122,14 @@ test('Amazon fixture receives layered polish, protects product images & stars, p
   assert.equal(/invert\s*\(/i.test(baseCss), false, 'Base CSS must never use filter: invert()');
   assert.equal(/invert\s*\(/i.test(siteCss), false, 'Amazon site CSS must never use filter: invert()');
 
-  // Amazon CSS covers all key surfaces
+  // Amazon CSS covers all key surfaces + regression protections from live visual verification
   for (const selector of [
     '#navbar',
     '#twotabsearchtextbox',
+    '#nav-search-submit-button',
     '.s-product-image-container',
+    'mix-blend-mode: multiply',
+    '.a-icon-checkbox',
     '#desktop_buybox',
     '.a-price',
     '.a-icon-star',
@@ -136,10 +139,11 @@ test('Amazon fixture receives layered polish, protects product images & stars, p
     assert.ok(siteCss.includes(selector), `Amazon CSS should style ${selector}`);
   }
 
-  // 2. Product image, white cutout frame, and gold star icon are preserved (not mangled by generic inline remapping)
+  // 2. Product image, white cutout frame, gold star icon, and primary CTA are preserved for Amazon CSS layer
   assert.equal(f.productImg.hasAttribute('data-sb-mapped'), false);
   assert.equal(f.imageFrame.hasAttribute('data-sb-mapped'), false);
   assert.equal(f.starIcon.hasAttribute('data-sb-mapped'), false);
+  assert.equal(f.addToCart.hasAttribute('data-sb-mapped'), false);
 
   // 3. Semantic stock (green) & deal savings (red) remain hue-accurate AND pass WCAG AA on dark surfaces
   const buyBoxBg = f.buyBox.style.getPropertyValue('background-color');
@@ -152,10 +156,8 @@ test('Amazon fixture receives layered polish, protects product images & stars, p
   assert.equal(classifySemanticColor(dealColor), 'danger');
   assert.ok(contrastRatio(dealColor, cardBg) >= 4.5);
 
-  // 4. Add-to-cart gold CTA button maintains high-contrast dark text
-  const addBtnBg = f.addToCart.style.getPropertyValue('background-color');
-  const addBtnColor = f.addToCart.style.getPropertyValue('color');
-  assert.ok(contrastRatio(addBtnColor, addBtnBg) >= 4.5);
+  // 4. Primary CTA accent tokens maintain high-contrast text
+  assert.ok(contrastRatio(amazonGold.tokens.accentText, amazonGold.tokens.accent) >= 4.5);
 
   // 5. Re-theming Amazon live with another Arc preset (Plum) updates CSS tokens cleanly
   const plum = buildThemePalette({ presetId: 'plum', mode: 'dark' });

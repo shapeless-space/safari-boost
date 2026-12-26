@@ -165,8 +165,9 @@ function renderTintPadCanvas() {
 function updateTintPuckPosition() {
   const hue = siteConfig.tint ? siteConfig.tint.hue : 250;
   const chroma = siteConfig.tint ? siteConfig.tint.chroma : 0.2;
-  const xPct = (hue / 360) * 100;
-  const yPct = (1 - Math.min(1, Math.max(0, chroma))) * 100;
+  // Clamp inside 10px padding so the 18px puck never clips at canvas edges
+  const xPct = 4 + (hue / 360) * 92;
+  const yPct = 10 + (1 - Math.min(1, Math.max(0, chroma))) * 80;
   els.tintPuck.style.left = `${xPct}%`;
   els.tintPuck.style.top = `${yPct}%`;
   els.tintPuck.style.backgroundColor = siteConfig.colors.accent;
@@ -192,7 +193,7 @@ function renderPresets() {
 
     const label = document.createElement('span');
     label.className = 'preset-title';
-    label.textContent = preset.name;
+    label.textContent = preset.id === 'amazon-amber' ? 'Amazon' : preset.id === 'paper' ? 'Paper' : preset.name;
 
     btn.appendChild(dot);
     btn.appendChild(label);
