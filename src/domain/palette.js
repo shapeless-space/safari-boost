@@ -94,7 +94,7 @@ export const ThemeResolution = defineAdt('ThemeResolution', {
 });
 
 export function getPreset(presetId) {
-  return PRESETS[presetId] || PRESETS.obsidian;
+  return Object.hasOwn(PRESETS, presetId) ? PRESETS[presetId] : PRESETS.obsidian;
 }
 
 export function deriveSwatchesFromTint(hue = 250, chroma = 0.25, isDark = true) {
@@ -218,10 +218,9 @@ export function resolveTheme(boost, { systemPrefersDark = true } = {}) {
     )
   );
 
-  const verifyOnSurfaces = (candidate, minRatio) => {
-    const onBg0 = ensureContrast(candidate, bg0, minRatio);
-    return contrastRatio(onBg0, bg1) >= minRatio ? onBg0 : ensureContrast(onBg0, bg1, minRatio);
-  };
+  // Surfaces step monotonically away from bg0, so each pass only pushes the token further from all of them
+  const verifyOnSurfaces = (candidate, minRatio) =>
+    [bg0, bg1, bg2].reduce((color, surface) => ensureContrast(color, surface, minRatio), candidate);
 
   const primaryMin = clamp(7.0 * contrast, 5.5, 13.5);
   const secondaryMin = clamp(5.0 * contrast, 4.6, 8.5);

@@ -9,6 +9,8 @@ import {
   Color,
   clamp,
   classifyColor,
+  compositeOver,
+  contrastRatio,
   ensureContrast,
   formatCss,
   mixColors,
@@ -29,6 +31,8 @@ const MEDIA_TAGS = new Set([
   'SOURCE',
   'AUDIO',
 ]);
+
+const COLOR_TOKEN_RE = /#[0-9a-f]{3,8}\b|\b(?:rgba?|hsla?|oklch|oklab|color)\([^)]+\)/gi;
 
 const DARKENING_BLEND_MODES = new Set(['multiply', 'darken', 'color-burn', 'plus-darker']);
 
@@ -121,6 +125,15 @@ export function decideBackground(cssColor, theme, options = {}) {
     : decideLightBackground(rgba, lch, category, theme);
 }
 
+/**
+ * Keeps the source text's translucency when it can meet `minRatio` once composited,
+ * otherwise falls back to opaque ink.
+ */
+function legibleInk(color, alpha, bg, minRatio) {
+  const translucent = ensureContrast(withAlpha(color, alpha), bg, minRatio);
+  return contrastRatio(translucent, bg) >= minRatio ? translucent : ensureContrast(withAlpha(color, 1), bg, minRatio);
+}
+
 export function decideText(cssColor, effectiveBgColor, theme, options = {}) {
   const parsed = parseCssColor(cssColor);
   if (!isOk(parsed) || parsed.value.a <= 0.01) {
@@ -135,7 +148,7 @@ export function decideText(cssColor, effectiveBgColor, theme, options = {}) {
   const minContrast = options.isLargeText ? 3.2 : 4.5;
 
   if (options.isLink && (category._tag === 'Info' || category._tag === 'Neutral')) {
-    return SurfaceDecision.RemapSolid(withAlpha(ensureContrast(theme.colors.link, bg, minContrast), rgba.a));
+    return SurfaceDecision.RemapSolid(legibleInk(theme.colors.link, rgba.a, bg, minContrast));
   }
 
   return match(category, {
@@ -158,7 +171,7 @@ export function decideText(cssColor, effectiveBgColor, theme, options = {}) {
       } else {
         base = Color.Rgba(17, 19, 24, 1);
       }
-      return SurfaceDecision.RemapSolid(withAlpha(ensureContrast(base, bg, minContrast), rgba.a));
+      return SurfaceDecision.RemapSolid(legibleInk(base, rgba.a, bg, minContrast));
     },
     _: () => {
       const target = toRgba(
@@ -169,7 +182,7 @@ export function decideText(cssColor, effectiveBgColor, theme, options = {}) {
           rgba.a
         )
       );
-      return SurfaceDecision.RemapSolid(withAlpha(ensureContrast(target, bg, minContrast), rgba.a));
+      return SurfaceDecision.RemapSolid(legibleInk(target, rgba.a, bg, minContrast));
     },
   });
 }
@@ -209,9 +222,8 @@ export function decideBackgroundImage(cssBgImage, theme) {
   if (/url\s*\(/i.test(cssBgImage)) return SurfaceDecision.Preserve();
   if (!/gradient\s*\(/i.test(cssBgImage)) return SurfaceDecision.Preserve();
 
-  const colorTokenRe = /#[0-9a-f]{3,8}\b|rgba?\([^)]+\)|hsla?\([^)]+\)/gi;
   let changed = false;
-  const replaced = cssBgImage.replace(colorTokenRe, (token) => {
+  const replaced = cssBgImage.replace(COLOR_TOKEN_RE, (token) => {
     const parsed = parseCssColor(token);
     if (!isOk(parsed) || parsed.value.a <= 0.01) return token;
     const lch = toOklch(parsed.value);
@@ -228,13 +240,27 @@ export function decideBackgroundImage(cssBgImage, theme) {
   return changed ? SurfaceDecision.RemapGradient(replaced) : SurfaceDecision.Preserve();
 }
 
+/**
+ * Average opaque color of a CSS gradient over `baseColor`, used as the backdrop for text contrast.
+ * Returns `baseColor` when the value carries no parseable gradient stops.
+ */
+export function gradientBackdrop(cssBgImage, baseColor) {
+  if (!cssBgImage || /url\s*\(/i.test(cssBgImage) || !/gradient\s*\(/i.test(cssBgImage)) return baseColor;
+  const stops = (cssBgImage.match(COLOR_TOKEN_RE) || [])
+    .map(parseCssColor)
+    .filter(isOk)
+    .map(({ value }) => compositeOver(value, baseColor));
+  if (stops.length === 0) return baseColor;
+  const mean = (channel) => stops.reduce((sum, stop) => sum + stop[channel], 0) / stops.length;
+  return Color.Rgba(mean('r'), mean('g'), mean('b'), 1);
+}
+
 export function decideBoxShadow(cssBoxShadow, theme) {
   if (!theme.isDark || !cssBoxShadow || cssBoxShadow === 'none') {
     return SurfaceDecision.Preserve();
   }
-  const colorTokenRe = /#[0-9a-f]{3,8}\b|rgba?\([^)]+\)/gi;
   let changed = false;
-  const replaced = cssBoxShadow.replace(colorTokenRe, (token) => {
+  const replaced = cssBoxShadow.replace(COLOR_TOKEN_RE, (token) => {
     const parsed = parseCssColor(token);
     if (!isOk(parsed)) return token;
     const lch = toOklch(parsed.value);

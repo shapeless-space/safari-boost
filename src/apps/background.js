@@ -1,11 +1,11 @@
 /**
- * Background service worker entrypoint: seeds default BoostBook on install
- * and synchronizes toolbar action badge with active tab Boost state.
+ * Background service worker entrypoint: synchronizes the toolbar action badge with
+ * active tab Boost state. Read-only — defaults are resolved on load, never written here.
  */
 
 import { match } from '../foundation/adt.js';
 import { isOk, tryCatchAsyncResult } from '../foundation/result.js';
-import { createDefaultBoostBook, resolveBoostForHost } from '../domain/boost.js';
+import { resolveBoostForHost } from '../domain/boost.js';
 import { swatchesForBoost } from '../domain/palette.js';
 import { normalizeHostname } from '../domain/scope.js';
 import { createBrowserStoragePort, getExtensionApi } from '../interpreters/ports.js';
@@ -16,24 +16,16 @@ function bootBackground() {
   if (!ext) return;
   const storage = createStorageInterpreter(createBrowserStoragePort(ext), null);
 
-  async function ensureSeeded() {
-    const res = await storage.loadBoostBook();
-    if (isOk(res)) return res.value;
-    const defaults = createDefaultBoostBook();
-    await storage.saveBoostBook(defaults);
-    return defaults;
-  }
-
   async function syncTabBadge(tabId, url) {
     if (!ext.action || !tabId) return;
-    const host = normalizeHostname(url);
-    if (!host) {
+    const host = /^https?:/i.test(url || '') ? normalizeHostname(url) : '';
+    const bookRes = await storage.loadBoostBook();
+    if (!host || !isOk(bookRes)) {
       await tryCatchAsyncResult(() => ext.action.setBadgeText({ tabId, text: '' }), () => null);
       return;
     }
 
-    const book = await ensureSeeded();
-    const matched = resolveBoostForHost(book, host);
+    const matched = resolveBoostForHost(bookRes.value, host);
     await match(matched, {
       Unmatched: async () => {
         await tryCatchAsyncResult(() => ext.action.setBadgeText({ tabId, text: '' }), () => null);
@@ -49,12 +41,6 @@ function bootBackground() {
           );
         }
       },
-    });
-  }
-
-  if (ext.runtime && ext.runtime.onInstalled) {
-    ext.runtime.onInstalled.addListener(() => {
-      ensureSeeded();
     });
   }
 

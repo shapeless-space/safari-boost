@@ -29,6 +29,7 @@ src/foundation/  ──▶  src/domain/  ──▶  src/interpreters/  ──▶
 2. **Select your Signing Team (one-time)**:
    - Under **Targets → Safari Boost → Signing & Capabilities**, choose your **Team**.
    - Repeat under **Targets → Safari Boost Extension → Signing & Capabilities** with the same **Team**.
+   - If Xcode reports the bundle identifier is unavailable, replace `app.safariboost.SafariBoost` with your own prefix across the repo (`git grep -l app.safariboost`). The extension ID must stay `<app ID>.Extension`.
 3. **Build & Run (`⌘R`)** targeting **My Mac**, then click **Quit and Open Safari Settings…**.
 4. **Enable in Safari → Settings (`⌘,`) → Extensions**:
    - Check **Safari Boost** and allow access on `amazon.com` or **All Websites**.

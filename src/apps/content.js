@@ -4,7 +4,7 @@
  */
 
 import { match } from '../foundation/adt.js';
-import { isOk } from '../foundation/result.js';
+import { isErr, isOk } from '../foundation/result.js';
 import { resolveBoostForHost } from '../domain/boost.js';
 import { resolveTheme } from '../domain/palette.js';
 import { compileRenderPlan } from '../domain/plan.js';
@@ -43,7 +43,9 @@ function bootContentScript() {
     const plan = compileRenderPlan(resolution, siteProfile, boost ? boost.customCss : '', {
       hasBody: Boolean(document.body),
     });
-    dom.execute(plan);
+    const res = dom.execute(plan);
+    if (isErr(res)) console.warn(`[Safari Boost] ${res.error.code}: ${res.error.message}`);
+    return { ok: isOk(res), active: dom.isActive() };
   }
 
   function applyBook(book) {
@@ -113,18 +115,15 @@ function bootContentScript() {
     const runtime = createRuntimeInterpreter({
       onPreviewBoost: (boost) => {
         isPreviewing = true;
-        applyBoost(boost, { persistCache: false });
-        return { ok: true, active: dom.isActive() };
+        return applyBoost(boost, { persistCache: false });
       },
       onApplyBoost: (boost) => {
         isPreviewing = false;
-        applyBoost(boost, { persistCache: true });
-        return { ok: true, active: dom.isActive() };
+        return applyBoost(boost, { persistCache: true });
       },
       onResetBoost: () => {
         isPreviewing = false;
-        applyBoost(null, { persistCache: true });
-        return { ok: true, active: false };
+        return applyBoost(null, { persistCache: true });
       },
       onQueryPageStatus: () => ({
         ok: true,

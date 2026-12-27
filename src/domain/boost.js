@@ -187,7 +187,6 @@ export function encodePolarity(polarity) {
 }
 
 export function decodePolarity(raw) {
-  if (Polarity.is(raw)) return raw;
   const map = { dark: Polarity.Dark, light: Polarity.Light, auto: Polarity.Auto };
   const ctor = map[String(raw || '').toLowerCase()];
   return ctor ? ctor() : Polarity.Dark();
@@ -202,7 +201,6 @@ export function encodePaletteSource(source) {
 }
 
 export function decodePaletteSource(raw, fallbackPreset = 'obsidian') {
-  if (PaletteSource.is(raw)) return raw;
   if (!raw || typeof raw !== 'object') return PaletteSource.Preset(fallbackPreset);
 
   const decoders = {
@@ -238,7 +236,7 @@ export function decodeBoost(raw) {
   if (!raw || typeof raw !== 'object') {
     return Err(ConfigError.InvalidSchema('Boost must be an object'));
   }
-  const scopeRes = Scope.is(raw.scope) ? Ok(raw.scope) : parseScopeKey(raw.scopeKey || '*');
+  const scopeRes = parseScopeKey(raw.scopeKey || '*');
   if (!isOk(scopeRes)) {
     return Err(ConfigError.InvalidSchema(scopeRes.error.message));
   }
@@ -271,6 +269,9 @@ export function encodeBoostBook(book) {
 export function decodeBoostBook(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return Err(ConfigError.InvalidSchema('Expected root BoostBook object'));
+  }
+  if (!raw.global && !raw.entries) {
+    return Err(ConfigError.InvalidSchema('Missing both "global" and "entries"'));
   }
 
   const defaults = createDefaultBoostBook();

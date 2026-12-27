@@ -11,12 +11,12 @@
   }
   __modules["apps/background.js"] = function (module, exports, __require) {
 /**
- * Background service worker entrypoint: seeds default BoostBook on install
- * and synchronizes toolbar action badge with active tab Boost state.
+ * Background service worker entrypoint: synchronizes the toolbar action badge with
+ * active tab Boost state. Read-only — defaults are resolved on load, never written here.
  */
 const { match } = __require("foundation/adt.js");
 const { isOk, tryCatchAsyncResult } = __require("foundation/result.js");
-const { createDefaultBoostBook, resolveBoostForHost } = __require("domain/boost.js");
+const { resolveBoostForHost } = __require("domain/boost.js");
 const { swatchesForBoost } = __require("domain/palette.js");
 const { normalizeHostname } = __require("domain/scope.js");
 const { createBrowserStoragePort, getExtensionApi } = __require("interpreters/ports.js");
@@ -27,24 +27,16 @@ function bootBackground() {
   if (!ext) return;
   const storage = createStorageInterpreter(createBrowserStoragePort(ext), null);
 
-  async function ensureSeeded() {
-    const res = await storage.loadBoostBook();
-    if (isOk(res)) return res.value;
-    const defaults = createDefaultBoostBook();
-    await storage.saveBoostBook(defaults);
-    return defaults;
-  }
-
   async function syncTabBadge(tabId, url) {
     if (!ext.action || !tabId) return;
-    const host = normalizeHostname(url);
-    if (!host) {
+    const host = /^https?:/i.test(url || '') ? normalizeHostname(url) : '';
+    const bookRes = await storage.loadBoostBook();
+    if (!host || !isOk(bookRes)) {
       await tryCatchAsyncResult(() => ext.action.setBadgeText({ tabId, text: '' }), () => null);
       return;
     }
 
-    const book = await ensureSeeded();
-    const matched = resolveBoostForHost(book, host);
+    const matched = resolveBoostForHost(bookRes.value, host);
     await match(matched, {
       Unmatched: async () => {
         await tryCatchAsyncResult(() => ext.action.setBadgeText({ tabId, text: '' }), () => null);
@@ -60,12 +52,6 @@ function bootBackground() {
           );
         }
       },
-    });
-  }
-
-  if (ext.runtime && ext.runtime.onInstalled) {
-    ext.runtime.onInstalled.addListener(() => {
-      ensureSeeded();
     });
   }
 
@@ -411,7 +397,6 @@ function encodePolarity(polarity) {
   });
 }
 function decodePolarity(raw) {
-  if (Polarity.is(raw)) return raw;
   const map = { dark: Polarity.Dark, light: Polarity.Light, auto: Polarity.Auto };
   const ctor = map[String(raw || '').toLowerCase()];
   return ctor ? ctor() : Polarity.Dark();
@@ -424,7 +409,6 @@ function encodePaletteSource(source) {
   });
 }
 function decodePaletteSource(raw, fallbackPreset = 'obsidian') {
-  if (PaletteSource.is(raw)) return raw;
   if (!raw || typeof raw !== 'object') return PaletteSource.Preset(fallbackPreset);
 
   const decoders = {
@@ -458,7 +442,7 @@ function decodeBoost(raw) {
   if (!raw || typeof raw !== 'object') {
     return Err(ConfigError.InvalidSchema('Boost must be an object'));
   }
-  const scopeRes = Scope.is(raw.scope) ? Ok(raw.scope) : parseScopeKey(raw.scopeKey || '*');
+  const scopeRes = parseScopeKey(raw.scopeKey || '*');
   if (!isOk(scopeRes)) {
     return Err(ConfigError.InvalidSchema(scopeRes.error.message));
   }
@@ -489,6 +473,9 @@ function encodeBoostBook(book) {
 function decodeBoostBook(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return Err(ConfigError.InvalidSchema('Expected root BoostBook object'));
+  }
+  if (!raw.global && !raw.entries) {
+    return Err(ConfigError.InvalidSchema('Missing both "global" and "entries"'));
   }
 
   const defaults = createDefaultBoostBook();
@@ -660,13 +647,21 @@ function parseRgbChannel(token) {
   return Number.isFinite(n) ? clamp(n, 0, 255) : NaN;
 }
 
+// CSS Color 4 `none` (common in computed oklch/oklab values) behaves as zero here
+function parseChannel(token, percentScale = 1) {
+  const trimmed = token.trim();
+  if (trimmed === 'none') return 0;
+  return trimmed.endsWith('%') ? (parseFloat(trimmed) / 100) * percentScale : parseFloat(trimmed);
+}
+
 function parseAngle(token) {
   const trimmed = token.trim().toLowerCase();
+  if (trimmed === 'none') return 0;
   const raw = parseFloat(trimmed);
   if (!Number.isFinite(raw)) return NaN;
+  if (trimmed.endsWith('grad')) return normalizeHue(raw * 0.9);
   if (trimmed.endsWith('rad')) return normalizeHue((raw * 180) / Math.PI);
   if (trimmed.endsWith('turn')) return normalizeHue(raw * 360);
-  if (trimmed.endsWith('grad')) return normalizeHue(raw * 0.9);
   return normalizeHue(raw);
 }
 
@@ -690,6 +685,7 @@ function hslToRgba(h, s, l, a) {
 
 function parseHexColor(raw) {
   const hex = raw.slice(1);
+  if (!/^[0-9a-f]+$/.test(hex)) return Err(ColorError.InvalidFormat(raw));
   if (hex.length === 3 || hex.length === 4) {
     const r = parseInt(hex[0] + hex[0], 16);
     const g = parseInt(hex[1] + hex[1], 16);
@@ -723,13 +719,26 @@ const FUNCTION_PARSERS = Object.freeze({
       : Ok(hslToRgba(h, clamp(s, 0, 1), clamp(l, 0, 1), a));
   },
   oklch: (parts, a, raw) => {
-    const lToken = parts[0].trim();
-    const L = lToken.endsWith('%') ? parseFloat(lToken) / 100 : parseFloat(lToken);
-    const C = parseFloat(parts[1]);
+    const L = parseChannel(parts[0]);
+    const C = parseChannel(parts[1], 0.4);
     const h = parseAngle(parts[2]);
     return [L, C, h, a].some(Number.isNaN)
       ? Err(ColorError.InvalidFormat(raw))
       : Ok(toRgba(Color.Oklch(L, C, h, a)));
+  },
+  oklab: (parts, alpha, raw) => {
+    const L = parseChannel(parts[0]);
+    const a = parseChannel(parts[1], 0.4);
+    const b = parseChannel(parts[2], 0.4);
+    return [L, a, b, alpha].some(Number.isNaN)
+      ? Err(ColorError.InvalidFormat(raw))
+      : Ok(toRgba(Color.Oklch(L, Math.hypot(a, b), (Math.atan2(b, a) * 180) / Math.PI, alpha)));
+  },
+  // Browsers serialize `color-mix()` and relative sRGB colors as `color(srgb r g b)`
+  color: ([space, ...channels], a, raw) => {
+    if (space !== 'srgb' || channels.length !== 3) return Err(ColorError.InvalidFormat(raw));
+    const [r, g, b] = channels.map((token) => parseChannel(token) * 255);
+    return [r, g, b, a].some(Number.isNaN) ? Err(ColorError.InvalidFormat(raw)) : Ok(Color.Rgba(r, g, b, a));
   },
 });
 function parseCssColor(input) {
@@ -752,7 +761,7 @@ function parseCssColor(input) {
     return parseHexColor(raw);
   }
 
-  const fnMatch = raw.match(/^(rgba?|hsla?|oklch)\(([^)]+)\)$/);
+  const fnMatch = raw.match(/^(rgba?|hsla?|oklch|oklab|color)\(([^)]+)\)$/);
   if (!fnMatch) return Err(ColorError.InvalidFormat(raw));
 
   const fnKey = fnMatch[1].replace(/a$/, '');
@@ -849,7 +858,13 @@ function toRgba(color) {
         }
         lin = oklchToLinearRgbRaw(L, low, h);
       }
-      return Color.Rgba(linearToSrgb(lin.r), linearToSrgb(lin.g), linearToSrgb(lin.b), a);
+      // Quantize to 8-bit here so contrast is verified on the exact color that gets painted
+      return Color.Rgba(
+        Math.round(linearToSrgb(lin.r)),
+        Math.round(linearToSrgb(lin.g)),
+        Math.round(linearToSrgb(lin.b)),
+        a
+      );
     },
   });
 }
@@ -1242,7 +1257,7 @@ const ThemeResolution = defineAdt('ThemeResolution', {
   Suspended: (reason) => ({ reason }),
 });
 function getPreset(presetId) {
-  return PRESETS[presetId] || PRESETS.obsidian;
+  return Object.hasOwn(PRESETS, presetId) ? PRESETS[presetId] : PRESETS.obsidian;
 }
 function deriveSwatchesFromTint(hue = 250, chroma = 0.25, isDark = true) {
   const h = normalizeHue(hue);
@@ -1364,10 +1379,9 @@ function resolveTheme(boost, { systemPrefersDark = true } = {}) {
     )
   );
 
-  const verifyOnSurfaces = (candidate, minRatio) => {
-    const onBg0 = ensureContrast(candidate, bg0, minRatio);
-    return contrastRatio(onBg0, bg1) >= minRatio ? onBg0 : ensureContrast(onBg0, bg1, minRatio);
-  };
+  // Surfaces step monotonically away from bg0, so each pass only pushes the token further from all of them
+  const verifyOnSurfaces = (candidate, minRatio) =>
+    [bg0, bg1, bg2].reduce((color, surface) => ensureContrast(color, surface, minRatio), candidate);
 
   const primaryMin = clamp(7.0 * contrast, 5.5, 13.5);
   const secondaryMin = clamp(5.0 * contrast, 4.6, 8.5);

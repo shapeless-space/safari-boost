@@ -33,9 +33,9 @@
       </div>
 
       <div class="mode-bar" role="radiogroup" aria-label="Theme polarity">
-        <button type="button" class="mode-btn" data-mode="dark">Dark</button>
-        <button type="button" class="mode-btn" data-mode="auto">Auto</button>
-        <button type="button" class="mode-btn" data-mode="light">Light</button>
+        <button type="button" class="mode-btn" data-mode="dark" role="radio">Dark</button>
+        <button type="button" class="mode-btn" data-mode="auto" role="radio">Auto</button>
+        <button type="button" class="mode-btn" data-mode="light" role="radio">Light</button>
       </div>
 
       <nav class="tabs" role="tablist">
@@ -130,7 +130,7 @@
 
         <footer class="panel-footer">
           <button type="button" class="secondary-btn" id="btn-reset-site">Reset Site</button>
-          <span class="status-text" id="status-text">Live preview active</span>
+          <span class="status-text" data-status role="status">Live preview active</span>
         </footer>
       </section>
 
@@ -151,6 +151,7 @@
             spellcheck="false"
             placeholder="/* Live CSS for this site. Use --sb-bg0, --sb-bg1, --sb-text, --sb-accent */"
           ></textarea>
+          <span class="status-text" data-status role="status"></span>
         </div>
       </section>
 
@@ -181,6 +182,7 @@
           <button type="button" class="secondary-btn" id="btn-import">Import JSON</button>
           <input type="file" id="import-file" accept="application/json" class="hidden" />
         </footer>
+        <span class="status-text" data-status role="status"></span>
       </section>
     </div>
 

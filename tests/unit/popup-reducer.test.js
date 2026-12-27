@@ -55,6 +55,6 @@ test('Popup state machine transitions purely via PopupAction ADT and emits decla
   // 6. Importing invalid JSON returns explicit status error without mutating BoostBook
   const rBadImport = reducePopupState(r1.state, PopupAction.ImportJson('{invalid'));
   assert.equal(rBadImport.state.book, r1.state.book);
-  assert.match(rBadImport.state.statusText, /Invalid JSON/i);
+  assert.match(rBadImport.state.statusText, /Import failed: Invalid JSON/i);
   assert.equal(PopupEffect.is(r1.effects[0]), true);
 });

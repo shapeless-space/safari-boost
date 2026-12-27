@@ -4,14 +4,14 @@
  */
 
 import { match } from '../../foundation/adt.js';
-import { unwrapOr } from '../../foundation/result.js';
+import { Err, Ok, isErr, isOk, tryCatchAsyncResult, unwrapOr } from '../../foundation/result.js';
 import { Color, contrastRatio, toRgba } from '../../domain/color.js';
 import { createDefaultBoostBook, encodeBoostBook, encodePolarity } from '../../domain/boost.js';
 import { PRESET_LIST, getPreset, resolveTheme, swatchesForBoost } from '../../domain/palette.js';
 import { RuntimeCommand } from '../../domain/protocol.js';
 import { detectDomainFamily, formatScopeKey } from '../../domain/scope.js';
 import { createBrowserStoragePort, createBrowserTabPort } from '../../interpreters/ports.js';
-import { createStorageInterpreter } from '../../interpreters/storage-interpreter.js';
+import { StorageError, createStorageInterpreter } from '../../interpreters/storage-interpreter.js';
 import { PopupAction, createInitialPopupState, reducePopupState } from './state.js';
 
 const CSS_SNIPPETS = Object.freeze({
@@ -58,7 +58,7 @@ function createPopupApp() {
     valImageDim: document.getElementById('val-imagedim'),
     toggleProductFrames: document.getElementById('toggle-product-frames'),
     btnResetSite: document.getElementById('btn-reset-site'),
-    statusText: document.getElementById('status-text'),
+    statusTexts: Array.from(document.querySelectorAll('[data-status]')),
     customCss: document.getElementById('custom-css'),
     btnClearCss: document.getElementById('btn-clear-css'),
     chipBtns: Array.from(document.querySelectorAll('.chip-btn')),
@@ -73,10 +73,25 @@ function createPopupApp() {
   let state = createInitialPopupState({ book: createDefaultBoostBook(), hostname: '', isRestricted: true });
   let activeTabId = null;
   let persistTimer = null;
+  let pendingBook = null;
+  let storageReadable = false;
+  let paintedPadIsDark = null;
 
-  function sendTabCommand(command) {
-    if (!tabPort || !activeTabId || state.isRestricted) return;
-    tabPort.sendCommand(activeTabId, command);
+  async function sendTabCommand(command) {
+    if (!tabPort || !activeTabId || state.isRestricted) return Ok(undefined);
+    return tabPort.sendCommand(activeTabId, command);
+  }
+
+  async function persist(book) {
+    clearTimeout(persistTimer);
+    pendingBook = null;
+    // Saving over a book we could not read would wipe the user's Boosts
+    if (!storageReadable) return Err(StorageError.Unavailable());
+    return storage.saveBoostBook(book);
+  }
+
+  function reportSaveError(res) {
+    if (isErr(res)) dispatch(PopupAction.StatusUpdated(`Save error: ${res.error.code}`));
   }
 
   function runEffects(effects) {
@@ -86,17 +101,16 @@ function createPopupApp() {
         ApplyTab: ({ boost }) => sendTabCommand(RuntimeCommand.ApplyBoost(boost)),
         ResetTab: () => sendTabCommand(RuntimeCommand.ResetBoost()),
         PersistNow: ({ book }) => {
-          clearTimeout(persistTimer);
-          storage.saveBoostBook(book);
+          persist(book).then(reportSaveError);
         },
         SchedulePersist: ({ book, boost }) => {
           clearTimeout(persistTimer);
+          pendingBook = book;
           persistTimer = setTimeout(async () => {
-            const res = await storage.saveBoostBook(book);
-            sendTabCommand(RuntimeCommand.ApplyBoost(boost));
-            dispatch(
-              PopupAction.StatusUpdated(res._tag === 'Ok' ? 'Saved' : `Save error: ${res.error.code}`)
-            );
+            const saved = await persist(book);
+            const delivered = await sendTabCommand(RuntimeCommand.ApplyBoost(boost));
+            if (isErr(saved)) reportSaveError(saved);
+            else dispatch(PopupAction.StatusUpdated(isOk(delivered) ? 'Saved' : 'Saved. Reload the page to apply'));
           }, 150);
         },
       });
@@ -110,7 +124,10 @@ function createPopupApp() {
     runEffects(effects);
   }
 
-  function renderTintPad(isDark, boost, swatches) {
+  function paintTintPadCanvas(isDark) {
+    // ~31k gamut-mapped pixels: only repaint when the gradient itself changes, not on every drag event
+    if (paintedPadIsDark === isDark) return;
+    paintedPadIsDark = isDark;
     const canvas = els.tintPad;
     const ctx = canvas.getContext('2d');
     if (ctx) {
@@ -134,6 +151,10 @@ function createPopupApp() {
       }
       ctx.putImageData(img, 0, 0);
     }
+  }
+
+  function renderTintPad(isDark, boost, swatches) {
+    paintTintPadCanvas(isDark);
 
     const coord = match(boost.source, {
       Preset: ({ presetId }) => getPreset(presetId).tint,
@@ -279,9 +300,11 @@ function createPopupApp() {
     const polarityStr = encodePolarity(boost.polarity);
     for (const btn of els.modeBtns) {
       btn.classList.toggle('active', btn.dataset.mode === polarityStr);
+      btn.setAttribute('aria-checked', String(btn.dataset.mode === polarityStr));
     }
     for (const btn of els.tabBtns) {
       btn.classList.toggle('active', btn.dataset.tab === state.activeTab);
+      btn.setAttribute('aria-selected', String(btn.dataset.tab === state.activeTab));
     }
     for (const panel of els.panels) {
       panel.classList.toggle('active', panel.dataset.panel === state.activeTab);
@@ -316,7 +339,7 @@ function createPopupApp() {
     if (els.customCss.value !== boost.customCss) {
       els.customCss.value = boost.customCss;
     }
-    els.statusText.textContent = state.statusText;
+    for (const el of els.statusTexts) el.textContent = state.statusText;
 
     const previewRes = resolveTheme({ ...boost, enabled: true }, { systemPrefersDark: true });
     els.contrastPill.textContent = match(previewRes, {
@@ -359,9 +382,11 @@ function createPopupApp() {
     els.tintPadWrap.addEventListener('pointermove', (e) => {
       if (dragging) pickTintFromClientCoords(e.clientX, e.clientY);
     });
-    els.tintPadWrap.addEventListener('pointerup', () => {
+    const endDrag = () => {
       dragging = false;
-    });
+    };
+    els.tintPadWrap.addEventListener('pointerup', endDrag);
+    els.tintPadWrap.addEventListener('pointercancel', endDrag);
     els.tintPadWrap.addEventListener('dblclick', () => dispatch(PopupAction.SetNeutralTint()));
     els.btnNeutralTint.addEventListener('click', () => dispatch(PopupAction.SetNeutralTint()));
 
@@ -412,15 +437,29 @@ function createPopupApp() {
     els.importFile.addEventListener('change', async () => {
       const file = els.importFile.files && els.importFile.files[0];
       if (!file) return;
-      const text = await file.text();
-      dispatch(PopupAction.ImportJson(text));
+      const textRes = await tryCatchAsyncResult(
+        () => file.text(),
+        (err) => String(err && err.message ? err.message : err)
+      );
+      dispatch(
+        match(textRes, {
+          Ok: ({ value }) => PopupAction.ImportJson(value),
+          Err: ({ error }) => PopupAction.StatusUpdated(`Import failed: ${error}`),
+        })
+      );
       els.importFile.value = '';
+    });
+
+    // Closing the popup destroys the debounce timer, so flush any unsaved edit first
+    window.addEventListener('pagehide', () => {
+      if (pendingBook) persist(pendingBook);
     });
   }
 
   async function boot() {
-    wireDomEvents();
-    const book = unwrapOr(await storage.loadBoostBook(), createDefaultBoostBook());
+    const bookRes = await storage.loadBoostBook();
+    storageReadable = isOk(bookRes);
+    const book = unwrapOr(bookRes, createDefaultBoostBook());
     const tabRes = tabPort ? await tabPort.queryActiveTab() : null;
     const tab = tabRes && tabRes._tag === 'Ok' ? tabRes.value : null;
     activeTabId = tab ? tab.id : null;
@@ -432,6 +471,12 @@ function createPopupApp() {
       hostname: isRestricted ? '' : url,
       isRestricted,
     });
+    // Wire input only once the real book is loaded, so no edit can be based on placeholder defaults
+    wireDomEvents();
+    if (isErr(bookRes)) {
+      dispatch(PopupAction.StatusUpdated(`Can’t read saved Boosts, edits won’t be saved (${bookRes.error.code})`));
+      return;
+    }
     render();
   }
 

@@ -7,12 +7,14 @@
 import { defineAdt, match } from '../../foundation/adt.js';
 import { flatMapResult, tryCatchResult } from '../../foundation/result.js';
 import {
+  ConfigError,
   PaletteSource,
   Polarity,
   createBoost,
   decodeBoostBook,
   decodePolarity,
   removeBoost,
+  resolveBoostForHost,
   updateBoost,
   upsertBoost,
 } from '../../domain/boost.js';
@@ -68,9 +70,28 @@ function selectInitialScope(book, hostname, isRestricted) {
   return recommendedScopeForHost(hostname);
 }
 
+/** The Boost the page at `hostname` really renders, or null when nothing applies. */
+function winningBoost(book, hostname) {
+  return match(resolveBoostForHost(book, hostname), {
+    Matched: ({ boost }) => boost,
+    Unmatched: () => null,
+  });
+}
+
+/** Saved Boost for `scope`, else a new one seeded from whatever currently themes that scope. */
 function editableBoostForScope(book, scope) {
-  const key = formatScopeKey(scope);
-  return book.entries[key] || createBoost(scope, { enabled: false });
+  const saved = book.entries[formatScopeKey(scope)];
+  if (saved) return saved;
+  const inherited = match(scope, {
+    ExactHost: ({ host }) => winningBoost(book, host),
+    _: () => (book.global.enabled ? book.global : null),
+  });
+  return createBoost(scope, inherited || { enabled: false });
+}
+
+function syncTabEffect(book, hostname) {
+  const boost = winningBoost(book, hostname);
+  return boost ? PopupEffect.ApplyTab(boost) : PopupEffect.ResetTab();
 }
 
 export function createInitialPopupState({ book, hostname = '', isRestricted = false }) {
@@ -98,9 +119,11 @@ function commitBoostChange(state, nextBoost, statusText) {
     activeBoost: nextBoost,
     statusText: statusText || state.statusText,
   });
+  // A more specific scope may outrank the one being edited, so show the page's real winner
+  const visibleBoost = winningBoost(nextBook, state.hostname) || nextBoost;
   return {
     state: nextState,
-    effects: [PopupEffect.PreviewTab(nextBoost), PopupEffect.SchedulePersist(nextBook, nextBoost)],
+    effects: [PopupEffect.PreviewTab(visibleBoost), PopupEffect.SchedulePersist(nextBook, visibleBoost)],
   };
 }
 
@@ -193,7 +216,8 @@ export function reducePopupState(state, action) {
     },
 
     SetCustomCss: ({ css }) => {
-      const next = updateBoost(state.activeBoost, { enabled: true, customCss: css });
+      const enabled = state.activeBoost.enabled || Boolean(css.trim());
+      const next = updateBoost(state.activeBoost, { enabled, customCss: css });
       return commitBoostChange(state, next, 'Updated CSS');
     },
 
@@ -205,7 +229,7 @@ export function reducePopupState(state, action) {
 
     ResetActiveSite: () => {
       const nextBook = removeBoost(state.book, state.activeScope);
-      const freshBoost = createBoost(state.activeScope, { enabled: false });
+      const freshBoost = editableBoostForScope(nextBook, state.activeScope);
       return {
         state: Object.freeze({
           ...state,
@@ -213,7 +237,7 @@ export function reducePopupState(state, action) {
           activeBoost: freshBoost,
           statusText: 'Reset to default',
         }),
-        effects: [PopupEffect.PersistNow(nextBook), PopupEffect.ResetTab()],
+        effects: [PopupEffect.PersistNow(nextBook), syncTabEffect(nextBook, state.hostname)],
       };
     },
 
@@ -245,7 +269,7 @@ export function reducePopupState(state, action) {
           statusText: `${key} ${enabled ? 'enabled' : 'paused'}`,
         }),
         effects: isSameScope
-          ? [PopupEffect.PersistNow(nextBook), PopupEffect.ApplyTab(updated)]
+          ? [PopupEffect.PersistNow(nextBook), syncTabEffect(nextBook, state.hostname)]
           : [PopupEffect.PersistNow(nextBook)],
       };
     },
@@ -254,7 +278,7 @@ export function reducePopupState(state, action) {
       const key = formatScopeKey(scope);
       const nextBook = removeBoost(state.book, scope);
       const isSameScope = key === formatScopeKey(state.activeScope);
-      const fresh = isSameScope ? createBoost(state.activeScope, { enabled: false }) : state.activeBoost;
+      const fresh = isSameScope ? editableBoostForScope(nextBook, state.activeScope) : state.activeBoost;
       return {
         state: Object.freeze({
           ...state,
@@ -263,7 +287,7 @@ export function reducePopupState(state, action) {
           statusText: `Removed ${key}`,
         }),
         effects: isSameScope
-          ? [PopupEffect.PersistNow(nextBook), PopupEffect.ResetTab()]
+          ? [PopupEffect.PersistNow(nextBook), syncTabEffect(nextBook, state.hostname)]
           : [PopupEffect.PersistNow(nextBook)],
       };
     },
@@ -271,12 +295,12 @@ export function reducePopupState(state, action) {
     ImportJson: ({ jsonText }) => {
       const parsedRes = tryCatchResult(
         () => JSON.parse(jsonText),
-        (err) => ({ message: err.message })
+        (err) => ConfigError.InvalidJson(err.message)
       );
       const decodedRes = flatMapResult(parsedRes, (raw) => decodeBoostBook(raw));
       return match(decodedRes, {
         Err: ({ error }) => ({
-          state: Object.freeze({ ...state, statusText: `Invalid JSON: ${error.message}` }),
+          state: Object.freeze({ ...state, statusText: `Import failed: ${error.message}` }),
           effects: [],
         }),
         Ok: ({ value: nextBook }) => {
@@ -288,7 +312,7 @@ export function reducePopupState(state, action) {
               activeBoost: nextBoost,
               statusText: 'Imported BoostBook',
             }),
-            effects: [PopupEffect.PersistNow(nextBook), PopupEffect.ApplyTab(nextBoost)],
+            effects: [PopupEffect.PersistNow(nextBook), syncTabEffect(nextBook, state.hostname)],
           };
         },
       });

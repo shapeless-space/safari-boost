@@ -1,12 +1,12 @@
 /**
  * DOM Interpreter: executes pure `RenderPlan` and `SurfaceDecision` ADTs against a `DomPort`.
- * Records every element's original inline styles & computed snapshot in a `WeakMap` for
- * 100% idempotent live re-theming and clean teardown.
+ * Records every element's original inline styles, computed snapshot, and applied paint so that
+ * re-theming starts from the page's own styles and teardown never clobbers later page writes.
  */
 
 import { defineAdt, match } from '../foundation/adt.js';
 import { Err, Ok, isOk, tryCatchResult } from '../foundation/result.js';
-import { parseCssColor } from '../domain/color.js';
+import { compositeOver, parseCssColor } from '../domain/color.js';
 import {
   decideBackground,
   decideBackgroundImage,
@@ -14,6 +14,7 @@ import {
   decideBorder,
   decideBoxShadow,
   decideText,
+  gradientBackdrop,
   isProtectedMedia,
 } from '../domain/surface.js';
 import { STYLE_IDS, compileStylesheets } from './stylesheet.js';
@@ -39,19 +40,20 @@ const SKIP_TAGS = new Set([
 const INTERACTIVE_TAGS = new Set(['BUTTON', 'INPUT', 'SELECT', 'TEXTAREA']);
 
 const TRACKED_PROPS = Object.freeze([
-  ['backgroundColor', 'background-color'],
-  ['color', 'color'],
-  ['borderTopColor', 'border-top-color'],
-  ['borderRightColor', 'border-right-color'],
-  ['borderBottomColor', 'border-bottom-color'],
-  ['borderLeftColor', 'border-left-color'],
-  ['backgroundImage', 'background-image'],
-  ['boxShadow', 'box-shadow'],
-  ['mixBlendMode', 'mix-blend-mode'],
+  'background-color',
+  'color',
+  'border-top-color',
+  'border-right-color',
+  'border-bottom-color',
+  'border-left-color',
+  'background-image',
+  'box-shadow',
+  'mix-blend-mode',
 ]);
 
+const TRANSITION_GUARD_CSS = '*, *::before, *::after { transition: none !important; }';
+
 function restoreProp(el, cssProp, orig) {
-  if (!el.style) return;
   if (orig.value) {
     el.style.setProperty(cssProp, orig.value, orig.priority || '');
   } else {
@@ -86,13 +88,14 @@ function removeAllStyles(doc) {
  * Factory creating a DOM interpreter bound to `{ doc, win }` port.
  */
 export function createDomInterpreter({ doc, win }) {
-  const snapshots = new WeakMap();
+  let snapshots = new WeakMap();
   const mappedElements = new Set();
 
   let activeTheme = null;
   let activeProfile = null;
   let observerHandle = null;
-  let pendingNodes = new Set();
+  const pendingNodes = new Set();
+  const removedNodes = new Set();
   let frameScheduled = false;
   let internalMutation = false;
 
@@ -103,16 +106,17 @@ export function createDomInterpreter({ doc, win }) {
     const computed = win.getComputedStyle(el) || {};
     const hadStyleAttr = el.hasAttribute('style');
     const inlineProps = {};
-    for (const [camel, cssProp] of TRACKED_PROPS) {
-      inlineProps[camel] = {
-        value: el.style ? el.style.getPropertyValue(cssProp) : '',
-        priority: el.style ? el.style.getPropertyPriority(cssProp) : '',
+    for (const cssProp of TRACKED_PROPS) {
+      inlineProps[cssProp] = {
+        value: el.style.getPropertyValue(cssProp),
+        priority: el.style.getPropertyPriority(cssProp),
       };
     }
 
     const record = {
       hadStyleAttr,
       inlineProps,
+      applied: new Map(),
       computed: {
         backgroundColor: computed.backgroundColor || '',
         color: computed.color || '',
@@ -135,6 +139,85 @@ export function createDomInterpreter({ doc, win }) {
     return record;
   }
 
+  function isPaintable(node) {
+    if (!node || node.nodeType !== 1 || !node.style) return false;
+    const tag = String(node.tagName || '').toUpperCase();
+    return !SKIP_TAGS.has(tag) && tag !== 'HTML' && tag !== 'BODY' && node.getAttribute('data-safari-boost-style') !== '1';
+  }
+
+  function walkElements(node, visit) {
+    if (!node || node.nodeType !== 1) return;
+    visit(node);
+    const children = node.children || [];
+    for (let i = 0; i < children.length; i++) walkElements(children[i], visit);
+  }
+
+  // Reads the whole subtree before any write, so children never observe a painted parent
+  // and the browser recalculates style once instead of once per element.
+  function captureSubtree(root) {
+    walkElements(root, (el) => {
+      if (isPaintable(el)) captureSnapshot(el);
+    });
+  }
+
+  function clearPaint(el, rec, cssProp) {
+    if (!rec.applied.has(cssProp)) return;
+    // A differing value means the page has since written its own style: leave it alone
+    if (el.style.getPropertyValue(cssProp) === rec.applied.get(cssProp)) {
+      restoreProp(el, cssProp, rec.inlineProps[cssProp]);
+    }
+    rec.applied.delete(cssProp);
+  }
+
+  function applyPaint(el, rec, cssProp, value) {
+    if (value === null) {
+      clearPaint(el, rec, cssProp);
+      return;
+    }
+    el.style.setProperty(cssProp, value, 'important');
+    rec.applied.set(cssProp, el.style.getPropertyValue(cssProp));
+  }
+
+  function interpretDecision(el, rec, cssProp, decision) {
+    applyPaint(
+      el,
+      rec,
+      cssProp,
+      match(decision, {
+        Preserve: () => null,
+        Transparent: () => null,
+        RemapSolid: ({ css }) => css,
+        RemapGradient: ({ css }) => css,
+        RemapShadow: ({ css }) => css,
+        RemapBlendMode: ({ value }) => value,
+      })
+    );
+  }
+
+  function syncMapped(el, rec) {
+    if (rec.applied.size > 0) {
+      mappedElements.add(el);
+      el.setAttribute('data-sb-mapped', '1');
+      return;
+    }
+    mappedElements.delete(el);
+    el.removeAttribute('data-sb-mapped');
+    if (!rec.hadStyleAttr && !el.style.cssText) el.removeAttribute('style');
+  }
+
+  function releaseElement(el) {
+    const rec = snapshots.get(el);
+    if (!rec) return;
+    for (const cssProp of TRACKED_PROPS) clearPaint(el, rec, cssProp);
+    if (mappedElements.has(el)) syncMapped(el, rec);
+    snapshots.delete(el);
+  }
+
+  function releaseAll() {
+    for (const el of Array.from(mappedElements)) releaseElement(el);
+    snapshots = new WeakMap();
+  }
+
   function inheritedBgColor(el) {
     let cursor = el && el.parentElement;
     while (cursor) {
@@ -146,12 +229,8 @@ export function createDomInterpreter({ doc, win }) {
   }
 
   function interpretElement(el, parentBgColor) {
-    if (!el || el.nodeType !== 1 || !activeTheme) return parentBgColor;
-    const tag = String(el.tagName || '').toUpperCase();
-    if (SKIP_TAGS.has(tag)) return parentBgColor;
-    if (el.getAttribute('data-safari-boost-style') === '1') return parentBgColor;
-    if (tag === 'HTML' || tag === 'BODY') return activeTheme.colors.bg0;
-
+    if (!activeTheme || !isPaintable(el)) return parentBgColor;
+    const tag = String(el.tagName).toUpperCase();
     const rec = captureSnapshot(el);
     const orig = rec.computed;
 
@@ -160,19 +239,11 @@ export function createDomInterpreter({ doc, win }) {
       return parentBgColor;
     }
 
+    // Neutralize darkening blend modes over dark surfaces, for media and regular elements alike
+    interpretDecision(el, rec, 'mix-blend-mode', decideBlendMode(orig.mixBlendMode, parentBgColor, activeTheme));
+
     if (isProtectedMedia(tag, orig.backgroundImage)) {
-      // Never color-remap media, but still neutralize darkening mix-blend-mode over dark surfaces
-      const mediaBlend = decideBlendMode(orig.mixBlendMode, parentBgColor, activeTheme);
-      match(mediaBlend, {
-        RemapBlendMode: ({ value }) => {
-          el.style.setProperty('mix-blend-mode', value, 'important');
-          mappedElements.add(el);
-          el.setAttribute('data-sb-mapped', '1');
-        },
-        _: () => {
-          if (mappedElements.has(el)) restoreProp(el, 'mix-blend-mode', rec.inlineProps.mixBlendMode);
-        },
-      });
+      syncMapped(el, rec);
       rec.effectiveBgColor = parentBgColor;
       return parentBgColor;
     }
@@ -181,96 +252,48 @@ export function createDomInterpreter({ doc, win }) {
     const isLink = tag === 'A';
     const isLargeText = (parseFloat(orig.fontSize) || 16) >= 24;
 
-    let touched = false;
-    let effectiveBgColor = parentBgColor;
-
-    // 1. Background decision
+    // 1. Background color, composited so translucent fills yield the color actually seen
     const bgDecision = decideBackground(orig.backgroundColor, activeTheme, { isInteractive });
-    match(bgDecision, {
-      RemapSolid: ({ color, css }) => {
-        el.style.setProperty('background-color', css, 'important');
-        effectiveBgColor = color;
-        touched = true;
-      },
-      Transparent: () => {
-        if (mappedElements.has(el)) restoreProp(el, 'background-color', rec.inlineProps.backgroundColor);
-      },
+    interpretDecision(el, rec, 'background-color', bgDecision);
+    const solidBg = match(bgDecision, {
+      RemapSolid: ({ color }) => compositeOver(color, parentBgColor),
       Preserve: () => {
         const parsed = parseCssColor(orig.backgroundColor);
-        if (isOk(parsed)) effectiveBgColor = parsed.value;
+        return isOk(parsed) ? compositeOver(parsed.value, parentBgColor) : parentBgColor;
       },
-      RemapGradient: () => {},
-      RemapShadow: () => {},
-      RemapBlendMode: () => {},
+      _: () => parentBgColor,
     });
 
-    // 1b. Blend mode neutralization (prevents blacked-out wrappers/badges over dark surfaces)
-    const blendDecision = decideBlendMode(orig.mixBlendMode, parentBgColor, activeTheme);
-    match(blendDecision, {
-      RemapBlendMode: ({ value }) => {
-        el.style.setProperty('mix-blend-mode', value, 'important');
-        touched = true;
-      },
-      _: () => {
-        if (mappedElements.has(el)) restoreProp(el, 'mix-blend-mode', rec.inlineProps.mixBlendMode);
-      },
-    });
-
-    // 2. Gradient decision
+    // 2. Gradient layered above the background color
     const gradDecision = decideBackgroundImage(orig.backgroundImage, activeTheme);
-    match(gradDecision, {
-      RemapGradient: ({ css }) => {
-        el.style.setProperty('background-image', css, 'important');
-        touched = true;
-      },
-      _: () => {},
+    interpretDecision(el, rec, 'background-image', gradDecision);
+    const paintedImage = match(gradDecision, {
+      RemapGradient: ({ css }) => css,
+      _: () => orig.backgroundImage,
     });
+    const effectiveBgColor = gradientBackdrop(paintedImage, solidBg);
 
-    // 3. Text decision (WCAG AA contrast-verified against effectiveBgColor)
-    const textDecision = decideText(orig.color, effectiveBgColor, activeTheme, { isLink, isLargeText });
-    match(textDecision, {
-      RemapSolid: ({ css }) => {
-        el.style.setProperty('color', css, 'important');
-        touched = true;
-      },
-      _: () => {},
-    });
+    // 3. Text (WCAG AA contrast-verified against effectiveBgColor)
+    interpretDecision(el, rec, 'color', decideText(orig.color, effectiveBgColor, activeTheme, { isLink, isLargeText }));
 
     // 4. Visible borders
     const sides = [
-      ['borderTopColor', 'border-top-color', orig.borderTopWidth],
-      ['borderRightColor', 'border-right-color', orig.borderRightWidth],
-      ['borderBottomColor', 'border-bottom-color', orig.borderBottomWidth],
-      ['borderLeftColor', 'border-left-color', orig.borderLeftWidth],
+      ['border-top-color', orig.borderTopColor, orig.borderTopWidth],
+      ['border-right-color', orig.borderRightColor, orig.borderRightWidth],
+      ['border-bottom-color', orig.borderBottomColor, orig.borderBottomWidth],
+      ['border-left-color', orig.borderLeftColor, orig.borderLeftWidth],
     ];
-    for (const [camel, cssProp, width] of sides) {
+    for (const [cssProp, color, width] of sides) {
       if (parseFloat(width) > 0) {
-        const borderDecision = decideBorder(orig[camel], effectiveBgColor, activeTheme);
-        match(borderDecision, {
-          RemapSolid: ({ css }) => {
-            el.style.setProperty(cssProp, css, 'important');
-            touched = true;
-          },
-          _: () => {},
-        });
+        interpretDecision(el, rec, cssProp, decideBorder(color, effectiveBgColor, activeTheme));
       }
     }
 
-    // 5. Box shadow decision
-    const shadowDecision = decideBoxShadow(orig.boxShadow, activeTheme);
-    match(shadowDecision, {
-      RemapShadow: ({ css }) => {
-        el.style.setProperty('box-shadow', css, 'important');
-        touched = true;
-      },
-      _: () => {},
-    });
+    // 5. Box shadow
+    interpretDecision(el, rec, 'box-shadow', decideBoxShadow(orig.boxShadow, activeTheme));
 
+    syncMapped(el, rec);
     rec.effectiveBgColor = effectiveBgColor;
-    if (touched) {
-      mappedElements.add(el);
-      el.setAttribute('data-sb-mapped', '1');
-    }
     return effectiveBgColor;
   }
 
@@ -285,19 +308,20 @@ export function createDomInterpreter({ doc, win }) {
 
   function flushPending() {
     frameScheduled = false;
-    if (!activeTheme) {
-      pendingNodes.clear();
-      return;
-    }
     const batch = Array.from(pendingNodes);
+    const removed = Array.from(removedNodes);
     pendingNodes.clear();
+    removedNodes.clear();
+    if (!activeTheme) return;
     internalMutation = true;
     try {
-      for (const node of batch) {
-        if (node && node.nodeType === 1 && node.isConnected) {
-          interpretSubtree(node, inheritedBgColor(node));
-        }
+      // Nodes that left the page (not merely moved) must not stay referenced by mappedElements
+      for (const node of removed) {
+        if (!node.isConnected) walkElements(node, releaseElement);
       }
+      const connected = batch.filter((node) => node.isConnected);
+      connected.forEach(captureSubtree);
+      for (const node of connected) interpretSubtree(node, inheritedBgColor(node));
     } finally {
       internalMutation = false;
     }
@@ -309,11 +333,10 @@ export function createDomInterpreter({ doc, win }) {
       if (internalMutation || !activeTheme) return;
       let queued = false;
       for (const rec of records) {
-        if (rec.type === 'childList' && rec.addedNodes) {
-          for (let i = 0; i < rec.addedNodes.length; i++) {
-            const node = rec.addedNodes[i];
-            if (node && node.nodeType === 1 && node.getAttribute('data-safari-boost-style') !== '1') {
-              pendingNodes.add(node);
+        for (const [nodes, queue] of [[rec.addedNodes, pendingNodes], [rec.removedNodes, removedNodes]]) {
+          for (const node of Array.from(nodes || [])) {
+            if (node.nodeType === 1 && node.getAttribute('data-safari-boost-style') !== '1') {
+              queue.add(node);
               queued = true;
             }
           }
@@ -332,7 +355,7 @@ export function createDomInterpreter({ doc, win }) {
       observerHandle = null;
     }
     pendingNodes.clear();
-    frameScheduled = false;
+    removedNodes.clear();
   }
 
   function paintSheetsAndRoot(theme, siteProfile, customCss) {
@@ -354,23 +377,34 @@ export function createDomInterpreter({ doc, win }) {
     }
   }
 
+  /**
+   * Repaints from the page's own styles: drops all previous paint, then captures and maps the tree.
+   * Transitions are suppressed meanwhile, since a running one would make computed colors stale.
+   */
+  function repaintDocument(theme, siteProfile, customCss) {
+    const guard = doc.createElement('style');
+    guard.setAttribute('data-safari-boost-style', '1');
+    guard.textContent = TRANSITION_GUARD_CSS;
+    (doc.head || doc.documentElement).appendChild(guard);
+    try {
+      releaseAll();
+      paintSheetsAndRoot(theme, siteProfile, customCss);
+      if (doc.body) {
+        captureSubtree(doc.body);
+        interpretSubtree(doc.body, theme.colors.bg0);
+        // Commit the painted styles before transitions come back, or they would animate from the old ones
+        void doc.body.offsetHeight;
+      }
+    } finally {
+      guard.parentNode.removeChild(guard);
+    }
+  }
+
   function revertAll() {
     stopObserver();
     internalMutation = true;
     try {
-      for (const el of mappedElements) {
-        const rec = snapshots.get(el);
-        if (rec) {
-          for (const [camel, cssProp] of TRACKED_PROPS) {
-            restoreProp(el, cssProp, rec.inlineProps[camel]);
-          }
-          if (!rec.hadStyleAttr && (!el.style || !el.style.cssText)) {
-            el.removeAttribute('style');
-          }
-        }
-        el.removeAttribute('data-sb-mapped');
-      }
-      mappedElements.clear();
+      releaseAll();
       removeAllStyles(doc);
       const html = doc.documentElement;
       if (html) {
@@ -414,10 +448,7 @@ export function createDomInterpreter({ doc, win }) {
             activeProfile = siteProfile;
             internalMutation = true;
             try {
-              paintSheetsAndRoot(theme, siteProfile, customCss);
-              if (doc.body) {
-                interpretSubtree(doc.body, theme.colors.bg0);
-              }
+              repaintDocument(theme, siteProfile, customCss);
               ensureObserver();
             } finally {
               internalMutation = false;

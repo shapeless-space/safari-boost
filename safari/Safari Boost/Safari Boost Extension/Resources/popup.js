@@ -15,14 +15,14 @@
  * and executes emitted `PopupEffect` ADTs via `StorageInterpreter` and `TabPort`.
  */
 const { match } = __require("foundation/adt.js");
-const { unwrapOr } = __require("foundation/result.js");
+const { Err, Ok, isErr, isOk, tryCatchAsyncResult, unwrapOr } = __require("foundation/result.js");
 const { Color, contrastRatio, toRgba } = __require("domain/color.js");
 const { createDefaultBoostBook, encodeBoostBook, encodePolarity } = __require("domain/boost.js");
 const { PRESET_LIST, getPreset, resolveTheme, swatchesForBoost } = __require("domain/palette.js");
 const { RuntimeCommand } = __require("domain/protocol.js");
 const { detectDomainFamily, formatScopeKey } = __require("domain/scope.js");
 const { createBrowserStoragePort, createBrowserTabPort } = __require("interpreters/ports.js");
-const { createStorageInterpreter } = __require("interpreters/storage-interpreter.js");
+const { StorageError, createStorageInterpreter } = __require("interpreters/storage-interpreter.js");
 const { PopupAction, createInitialPopupState, reducePopupState } = __require("apps/popup/state.js");
 
 const CSS_SNIPPETS = Object.freeze({
@@ -69,7 +69,7 @@ function createPopupApp() {
     valImageDim: document.getElementById('val-imagedim'),
     toggleProductFrames: document.getElementById('toggle-product-frames'),
     btnResetSite: document.getElementById('btn-reset-site'),
-    statusText: document.getElementById('status-text'),
+    statusTexts: Array.from(document.querySelectorAll('[data-status]')),
     customCss: document.getElementById('custom-css'),
     btnClearCss: document.getElementById('btn-clear-css'),
     chipBtns: Array.from(document.querySelectorAll('.chip-btn')),
@@ -84,10 +84,25 @@ function createPopupApp() {
   let state = createInitialPopupState({ book: createDefaultBoostBook(), hostname: '', isRestricted: true });
   let activeTabId = null;
   let persistTimer = null;
+  let pendingBook = null;
+  let storageReadable = false;
+  let paintedPadIsDark = null;
 
-  function sendTabCommand(command) {
-    if (!tabPort || !activeTabId || state.isRestricted) return;
-    tabPort.sendCommand(activeTabId, command);
+  async function sendTabCommand(command) {
+    if (!tabPort || !activeTabId || state.isRestricted) return Ok(undefined);
+    return tabPort.sendCommand(activeTabId, command);
+  }
+
+  async function persist(book) {
+    clearTimeout(persistTimer);
+    pendingBook = null;
+    // Saving over a book we could not read would wipe the user's Boosts
+    if (!storageReadable) return Err(StorageError.Unavailable());
+    return storage.saveBoostBook(book);
+  }
+
+  function reportSaveError(res) {
+    if (isErr(res)) dispatch(PopupAction.StatusUpdated(`Save error: ${res.error.code}`));
   }
 
   function runEffects(effects) {
@@ -97,17 +112,16 @@ function createPopupApp() {
         ApplyTab: ({ boost }) => sendTabCommand(RuntimeCommand.ApplyBoost(boost)),
         ResetTab: () => sendTabCommand(RuntimeCommand.ResetBoost()),
         PersistNow: ({ book }) => {
-          clearTimeout(persistTimer);
-          storage.saveBoostBook(book);
+          persist(book).then(reportSaveError);
         },
         SchedulePersist: ({ book, boost }) => {
           clearTimeout(persistTimer);
+          pendingBook = book;
           persistTimer = setTimeout(async () => {
-            const res = await storage.saveBoostBook(book);
-            sendTabCommand(RuntimeCommand.ApplyBoost(boost));
-            dispatch(
-              PopupAction.StatusUpdated(res._tag === 'Ok' ? 'Saved' : `Save error: ${res.error.code}`)
-            );
+            const saved = await persist(book);
+            const delivered = await sendTabCommand(RuntimeCommand.ApplyBoost(boost));
+            if (isErr(saved)) reportSaveError(saved);
+            else dispatch(PopupAction.StatusUpdated(isOk(delivered) ? 'Saved' : 'Saved. Reload the page to apply'));
           }, 150);
         },
       });
@@ -121,7 +135,10 @@ function createPopupApp() {
     runEffects(effects);
   }
 
-  function renderTintPad(isDark, boost, swatches) {
+  function paintTintPadCanvas(isDark) {
+    // ~31k gamut-mapped pixels: only repaint when the gradient itself changes, not on every drag event
+    if (paintedPadIsDark === isDark) return;
+    paintedPadIsDark = isDark;
     const canvas = els.tintPad;
     const ctx = canvas.getContext('2d');
     if (ctx) {
@@ -145,6 +162,10 @@ function createPopupApp() {
       }
       ctx.putImageData(img, 0, 0);
     }
+  }
+
+  function renderTintPad(isDark, boost, swatches) {
+    paintTintPadCanvas(isDark);
 
     const coord = match(boost.source, {
       Preset: ({ presetId }) => getPreset(presetId).tint,
@@ -290,9 +311,11 @@ function createPopupApp() {
     const polarityStr = encodePolarity(boost.polarity);
     for (const btn of els.modeBtns) {
       btn.classList.toggle('active', btn.dataset.mode === polarityStr);
+      btn.setAttribute('aria-checked', String(btn.dataset.mode === polarityStr));
     }
     for (const btn of els.tabBtns) {
       btn.classList.toggle('active', btn.dataset.tab === state.activeTab);
+      btn.setAttribute('aria-selected', String(btn.dataset.tab === state.activeTab));
     }
     for (const panel of els.panels) {
       panel.classList.toggle('active', panel.dataset.panel === state.activeTab);
@@ -327,7 +350,7 @@ function createPopupApp() {
     if (els.customCss.value !== boost.customCss) {
       els.customCss.value = boost.customCss;
     }
-    els.statusText.textContent = state.statusText;
+    for (const el of els.statusTexts) el.textContent = state.statusText;
 
     const previewRes = resolveTheme({ ...boost, enabled: true }, { systemPrefersDark: true });
     els.contrastPill.textContent = match(previewRes, {
@@ -370,9 +393,11 @@ function createPopupApp() {
     els.tintPadWrap.addEventListener('pointermove', (e) => {
       if (dragging) pickTintFromClientCoords(e.clientX, e.clientY);
     });
-    els.tintPadWrap.addEventListener('pointerup', () => {
+    const endDrag = () => {
       dragging = false;
-    });
+    };
+    els.tintPadWrap.addEventListener('pointerup', endDrag);
+    els.tintPadWrap.addEventListener('pointercancel', endDrag);
     els.tintPadWrap.addEventListener('dblclick', () => dispatch(PopupAction.SetNeutralTint()));
     els.btnNeutralTint.addEventListener('click', () => dispatch(PopupAction.SetNeutralTint()));
 
@@ -423,15 +448,29 @@ function createPopupApp() {
     els.importFile.addEventListener('change', async () => {
       const file = els.importFile.files && els.importFile.files[0];
       if (!file) return;
-      const text = await file.text();
-      dispatch(PopupAction.ImportJson(text));
+      const textRes = await tryCatchAsyncResult(
+        () => file.text(),
+        (err) => String(err && err.message ? err.message : err)
+      );
+      dispatch(
+        match(textRes, {
+          Ok: ({ value }) => PopupAction.ImportJson(value),
+          Err: ({ error }) => PopupAction.StatusUpdated(`Import failed: ${error}`),
+        })
+      );
       els.importFile.value = '';
+    });
+
+    // Closing the popup destroys the debounce timer, so flush any unsaved edit first
+    window.addEventListener('pagehide', () => {
+      if (pendingBook) persist(pendingBook);
     });
   }
 
   async function boot() {
-    wireDomEvents();
-    const book = unwrapOr(await storage.loadBoostBook(), createDefaultBoostBook());
+    const bookRes = await storage.loadBoostBook();
+    storageReadable = isOk(bookRes);
+    const book = unwrapOr(bookRes, createDefaultBoostBook());
     const tabRes = tabPort ? await tabPort.queryActiveTab() : null;
     const tab = tabRes && tabRes._tag === 'Ok' ? tabRes.value : null;
     activeTabId = tab ? tab.id : null;
@@ -443,6 +482,12 @@ function createPopupApp() {
       hostname: isRestricted ? '' : url,
       isRestricted,
     });
+    // Wire input only once the real book is loaded, so no edit can be based on placeholder defaults
+    wireDomEvents();
+    if (isErr(bookRes)) {
+      dispatch(PopupAction.StatusUpdated(`Can’t read saved Boosts, edits won’t be saved (${bookRes.error.code})`));
+      return;
+    }
     render();
   }
 
@@ -719,13 +764,21 @@ function parseRgbChannel(token) {
   return Number.isFinite(n) ? clamp(n, 0, 255) : NaN;
 }
 
+// CSS Color 4 `none` (common in computed oklch/oklab values) behaves as zero here
+function parseChannel(token, percentScale = 1) {
+  const trimmed = token.trim();
+  if (trimmed === 'none') return 0;
+  return trimmed.endsWith('%') ? (parseFloat(trimmed) / 100) * percentScale : parseFloat(trimmed);
+}
+
 function parseAngle(token) {
   const trimmed = token.trim().toLowerCase();
+  if (trimmed === 'none') return 0;
   const raw = parseFloat(trimmed);
   if (!Number.isFinite(raw)) return NaN;
+  if (trimmed.endsWith('grad')) return normalizeHue(raw * 0.9);
   if (trimmed.endsWith('rad')) return normalizeHue((raw * 180) / Math.PI);
   if (trimmed.endsWith('turn')) return normalizeHue(raw * 360);
-  if (trimmed.endsWith('grad')) return normalizeHue(raw * 0.9);
   return normalizeHue(raw);
 }
 
@@ -749,6 +802,7 @@ function hslToRgba(h, s, l, a) {
 
 function parseHexColor(raw) {
   const hex = raw.slice(1);
+  if (!/^[0-9a-f]+$/.test(hex)) return Err(ColorError.InvalidFormat(raw));
   if (hex.length === 3 || hex.length === 4) {
     const r = parseInt(hex[0] + hex[0], 16);
     const g = parseInt(hex[1] + hex[1], 16);
@@ -782,13 +836,26 @@ const FUNCTION_PARSERS = Object.freeze({
       : Ok(hslToRgba(h, clamp(s, 0, 1), clamp(l, 0, 1), a));
   },
   oklch: (parts, a, raw) => {
-    const lToken = parts[0].trim();
-    const L = lToken.endsWith('%') ? parseFloat(lToken) / 100 : parseFloat(lToken);
-    const C = parseFloat(parts[1]);
+    const L = parseChannel(parts[0]);
+    const C = parseChannel(parts[1], 0.4);
     const h = parseAngle(parts[2]);
     return [L, C, h, a].some(Number.isNaN)
       ? Err(ColorError.InvalidFormat(raw))
       : Ok(toRgba(Color.Oklch(L, C, h, a)));
+  },
+  oklab: (parts, alpha, raw) => {
+    const L = parseChannel(parts[0]);
+    const a = parseChannel(parts[1], 0.4);
+    const b = parseChannel(parts[2], 0.4);
+    return [L, a, b, alpha].some(Number.isNaN)
+      ? Err(ColorError.InvalidFormat(raw))
+      : Ok(toRgba(Color.Oklch(L, Math.hypot(a, b), (Math.atan2(b, a) * 180) / Math.PI, alpha)));
+  },
+  // Browsers serialize `color-mix()` and relative sRGB colors as `color(srgb r g b)`
+  color: ([space, ...channels], a, raw) => {
+    if (space !== 'srgb' || channels.length !== 3) return Err(ColorError.InvalidFormat(raw));
+    const [r, g, b] = channels.map((token) => parseChannel(token) * 255);
+    return [r, g, b, a].some(Number.isNaN) ? Err(ColorError.InvalidFormat(raw)) : Ok(Color.Rgba(r, g, b, a));
   },
 });
 function parseCssColor(input) {
@@ -811,7 +878,7 @@ function parseCssColor(input) {
     return parseHexColor(raw);
   }
 
-  const fnMatch = raw.match(/^(rgba?|hsla?|oklch)\(([^)]+)\)$/);
+  const fnMatch = raw.match(/^(rgba?|hsla?|oklch|oklab|color)\(([^)]+)\)$/);
   if (!fnMatch) return Err(ColorError.InvalidFormat(raw));
 
   const fnKey = fnMatch[1].replace(/a$/, '');
@@ -908,7 +975,13 @@ function toRgba(color) {
         }
         lin = oklchToLinearRgbRaw(L, low, h);
       }
-      return Color.Rgba(linearToSrgb(lin.r), linearToSrgb(lin.g), linearToSrgb(lin.b), a);
+      // Quantize to 8-bit here so contrast is verified on the exact color that gets painted
+      return Color.Rgba(
+        Math.round(linearToSrgb(lin.r)),
+        Math.round(linearToSrgb(lin.g)),
+        Math.round(linearToSrgb(lin.b)),
+        a
+      );
     },
   });
 }
@@ -1226,7 +1299,6 @@ function encodePolarity(polarity) {
   });
 }
 function decodePolarity(raw) {
-  if (Polarity.is(raw)) return raw;
   const map = { dark: Polarity.Dark, light: Polarity.Light, auto: Polarity.Auto };
   const ctor = map[String(raw || '').toLowerCase()];
   return ctor ? ctor() : Polarity.Dark();
@@ -1239,7 +1311,6 @@ function encodePaletteSource(source) {
   });
 }
 function decodePaletteSource(raw, fallbackPreset = 'obsidian') {
-  if (PaletteSource.is(raw)) return raw;
   if (!raw || typeof raw !== 'object') return PaletteSource.Preset(fallbackPreset);
 
   const decoders = {
@@ -1273,7 +1344,7 @@ function decodeBoost(raw) {
   if (!raw || typeof raw !== 'object') {
     return Err(ConfigError.InvalidSchema('Boost must be an object'));
   }
-  const scopeRes = Scope.is(raw.scope) ? Ok(raw.scope) : parseScopeKey(raw.scopeKey || '*');
+  const scopeRes = parseScopeKey(raw.scopeKey || '*');
   if (!isOk(scopeRes)) {
     return Err(ConfigError.InvalidSchema(scopeRes.error.message));
   }
@@ -1304,6 +1375,9 @@ function encodeBoostBook(book) {
 function decodeBoostBook(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return Err(ConfigError.InvalidSchema('Expected root BoostBook object'));
+  }
+  if (!raw.global && !raw.entries) {
+    return Err(ConfigError.InvalidSchema('Missing both "global" and "entries"'));
   }
 
   const defaults = createDefaultBoostBook();
@@ -1594,7 +1668,7 @@ const ThemeResolution = defineAdt('ThemeResolution', {
   Suspended: (reason) => ({ reason }),
 });
 function getPreset(presetId) {
-  return PRESETS[presetId] || PRESETS.obsidian;
+  return Object.hasOwn(PRESETS, presetId) ? PRESETS[presetId] : PRESETS.obsidian;
 }
 function deriveSwatchesFromTint(hue = 250, chroma = 0.25, isDark = true) {
   const h = normalizeHue(hue);
@@ -1716,10 +1790,9 @@ function resolveTheme(boost, { systemPrefersDark = true } = {}) {
     )
   );
 
-  const verifyOnSurfaces = (candidate, minRatio) => {
-    const onBg0 = ensureContrast(candidate, bg0, minRatio);
-    return contrastRatio(onBg0, bg1) >= minRatio ? onBg0 : ensureContrast(onBg0, bg1, minRatio);
-  };
+  // Surfaces step monotonically away from bg0, so each pass only pushes the token further from all of them
+  const verifyOnSurfaces = (candidate, minRatio) =>
+    [bg0, bg1, bg2].reduce((color, surface) => ensureContrast(color, surface, minRatio), candidate);
 
   const primaryMin = clamp(7.0 * contrast, 5.5, 13.5);
   const secondaryMin = clamp(5.0 * contrast, 4.6, 8.5);
@@ -2160,7 +2233,7 @@ exports.StorageError = StorageError;
  */
 const { defineAdt, match } = __require("foundation/adt.js");
 const { flatMapResult, tryCatchResult } = __require("foundation/result.js");
-const { PaletteSource, Polarity, createBoost, decodeBoostBook, decodePolarity, removeBoost, updateBoost, upsertBoost } = __require("domain/boost.js");
+const { ConfigError, PaletteSource, Polarity, createBoost, decodeBoostBook, decodePolarity, removeBoost, resolveBoostForHost, updateBoost, upsertBoost } = __require("domain/boost.js");
 const { Scope, detectDomainFamily, formatScopeKey, isAmazonHostname, normalizeHostname, recommendedScopeForHost } = __require("domain/scope.js");
 const { getPreset, swatchesForBoost } = __require("domain/palette.js");
 const PopupAction = defineAdt('PopupAction', {
@@ -2204,9 +2277,28 @@ function selectInitialScope(book, hostname, isRestricted) {
   return recommendedScopeForHost(hostname);
 }
 
+/** The Boost the page at `hostname` really renders, or null when nothing applies. */
+function winningBoost(book, hostname) {
+  return match(resolveBoostForHost(book, hostname), {
+    Matched: ({ boost }) => boost,
+    Unmatched: () => null,
+  });
+}
+
+/** Saved Boost for `scope`, else a new one seeded from whatever currently themes that scope. */
 function editableBoostForScope(book, scope) {
-  const key = formatScopeKey(scope);
-  return book.entries[key] || createBoost(scope, { enabled: false });
+  const saved = book.entries[formatScopeKey(scope)];
+  if (saved) return saved;
+  const inherited = match(scope, {
+    ExactHost: ({ host }) => winningBoost(book, host),
+    _: () => (book.global.enabled ? book.global : null),
+  });
+  return createBoost(scope, inherited || { enabled: false });
+}
+
+function syncTabEffect(book, hostname) {
+  const boost = winningBoost(book, hostname);
+  return boost ? PopupEffect.ApplyTab(boost) : PopupEffect.ResetTab();
 }
 function createInitialPopupState({ book, hostname = '', isRestricted = false }) {
   const cleanHost = normalizeHostname(hostname);
@@ -2233,9 +2325,11 @@ function commitBoostChange(state, nextBoost, statusText) {
     activeBoost: nextBoost,
     statusText: statusText || state.statusText,
   });
+  // A more specific scope may outrank the one being edited, so show the page's real winner
+  const visibleBoost = winningBoost(nextBook, state.hostname) || nextBoost;
   return {
     state: nextState,
-    effects: [PopupEffect.PreviewTab(nextBoost), PopupEffect.SchedulePersist(nextBook, nextBoost)],
+    effects: [PopupEffect.PreviewTab(visibleBoost), PopupEffect.SchedulePersist(nextBook, visibleBoost)],
   };
 }
 function reducePopupState(state, action) {
@@ -2327,7 +2421,8 @@ function reducePopupState(state, action) {
     },
 
     SetCustomCss: ({ css }) => {
-      const next = updateBoost(state.activeBoost, { enabled: true, customCss: css });
+      const enabled = state.activeBoost.enabled || Boolean(css.trim());
+      const next = updateBoost(state.activeBoost, { enabled, customCss: css });
       return commitBoostChange(state, next, 'Updated CSS');
     },
 
@@ -2339,7 +2434,7 @@ function reducePopupState(state, action) {
 
     ResetActiveSite: () => {
       const nextBook = removeBoost(state.book, state.activeScope);
-      const freshBoost = createBoost(state.activeScope, { enabled: false });
+      const freshBoost = editableBoostForScope(nextBook, state.activeScope);
       return {
         state: Object.freeze({
           ...state,
@@ -2347,7 +2442,7 @@ function reducePopupState(state, action) {
           activeBoost: freshBoost,
           statusText: 'Reset to default',
         }),
-        effects: [PopupEffect.PersistNow(nextBook), PopupEffect.ResetTab()],
+        effects: [PopupEffect.PersistNow(nextBook), syncTabEffect(nextBook, state.hostname)],
       };
     },
 
@@ -2379,7 +2474,7 @@ function reducePopupState(state, action) {
           statusText: `${key} ${enabled ? 'enabled' : 'paused'}`,
         }),
         effects: isSameScope
-          ? [PopupEffect.PersistNow(nextBook), PopupEffect.ApplyTab(updated)]
+          ? [PopupEffect.PersistNow(nextBook), syncTabEffect(nextBook, state.hostname)]
           : [PopupEffect.PersistNow(nextBook)],
       };
     },
@@ -2388,7 +2483,7 @@ function reducePopupState(state, action) {
       const key = formatScopeKey(scope);
       const nextBook = removeBoost(state.book, scope);
       const isSameScope = key === formatScopeKey(state.activeScope);
-      const fresh = isSameScope ? createBoost(state.activeScope, { enabled: false }) : state.activeBoost;
+      const fresh = isSameScope ? editableBoostForScope(nextBook, state.activeScope) : state.activeBoost;
       return {
         state: Object.freeze({
           ...state,
@@ -2397,7 +2492,7 @@ function reducePopupState(state, action) {
           statusText: `Removed ${key}`,
         }),
         effects: isSameScope
-          ? [PopupEffect.PersistNow(nextBook), PopupEffect.ResetTab()]
+          ? [PopupEffect.PersistNow(nextBook), syncTabEffect(nextBook, state.hostname)]
           : [PopupEffect.PersistNow(nextBook)],
       };
     },
@@ -2405,12 +2500,12 @@ function reducePopupState(state, action) {
     ImportJson: ({ jsonText }) => {
       const parsedRes = tryCatchResult(
         () => JSON.parse(jsonText),
-        (err) => ({ message: err.message })
+        (err) => ConfigError.InvalidJson(err.message)
       );
       const decodedRes = flatMapResult(parsedRes, (raw) => decodeBoostBook(raw));
       return match(decodedRes, {
         Err: ({ error }) => ({
-          state: Object.freeze({ ...state, statusText: `Invalid JSON: ${error.message}` }),
+          state: Object.freeze({ ...state, statusText: `Import failed: ${error.message}` }),
           effects: [],
         }),
         Ok: ({ value: nextBook }) => {
@@ -2422,7 +2517,7 @@ function reducePopupState(state, action) {
               activeBoost: nextBoost,
               statusText: 'Imported BoostBook',
             }),
-            effects: [PopupEffect.PersistNow(nextBook), PopupEffect.ApplyTab(nextBoost)],
+            effects: [PopupEffect.PersistNow(nextBook), syncTabEffect(nextBook, state.hostname)],
           };
         },
       });

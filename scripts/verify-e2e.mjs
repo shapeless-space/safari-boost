@@ -167,6 +167,18 @@ async function verifyPopupE2e(browser) {
       Array.from(document.querySelectorAll('.site-row-key')).map((el) => el.textContent)
     );
     assert.ok(siteKeys.includes('amazon.*'));
+
+    await page.screenshot(path.join(ARTIFACTS, 'popup-sites.png'));
+
+    // An edit made right before the popup closes must still be saved (debounce flushed on pagehide)
+    await page.clickSelector('[data-tab="colors"]');
+    const flushed = await page.evaluate(async () => {
+      document.querySelector('[data-preset-id="plum"]').click();
+      window.dispatchEvent(new Event('pagehide'));
+      const { safariBoostBookV2 } = await window.browser.storage.local.get('safariBoostBookV2');
+      return safariBoostBookV2.entries['amazon.*'].source.presetId;
+    });
+    assert.equal(flushed, 'plum', 'Closing the popup must not drop the last edit');
     assert.deepEqual(page.getErrors(), [], `Popup console/runtime errors: ${page.getErrors().join('; ')}`);
   } finally {
     await page.close();
@@ -438,6 +450,33 @@ async function verifyAutoPolarityAndZeroFoucE2e(browser) {
     assert.equal(darkState.earlyPaintAttr, 'on', 'Zero-FOUC: fast-cache must paint at document_start');
     assert.equal(darkState.activeAttr, 'on');
     assert.equal(darkState.bodyBg, 'rgb(17, 18, 22)');
+
+    // Dark -> light theme switch must re-read page styles even when the page animates color changes
+    await page.evaluate((boost) => {
+      const style = document.createElement('style');
+      style.id = 'page-transitions';
+      style.textContent = '* { transition: color 0.4s, background-color 0.4s; }';
+      document.head.appendChild(style);
+      window.__sbDispatchMessage({ type: 'PREVIEW_BOOST', boost });
+    }, { ...autoBook.entries['example.org'], polarity: 'light', source: { kind: 'preset', presetId: 'paper' } });
+    const paper = await page.evaluate(() => {
+      const callout = document.querySelector('.callout');
+      return {
+        bg: getComputedStyle(callout).backgroundColor,
+        text: getComputedStyle(callout.querySelector('p')).color,
+        link: getComputedStyle(callout.querySelector('a')).color,
+        styleCount: document.querySelectorAll('[data-safari-boost-style]').length,
+      };
+    });
+    assert.ok(toOklch(parseCssColor(paper.bg).value).L > 0.8, `Callout must turn light, got ${paper.bg}`);
+    assertContrastAA(paper.text, paper.bg, 'Article text after dark -> light switch');
+    assertContrastAA(paper.link, paper.bg, 'Article link after dark -> light switch');
+    assert.ok(toOklch(parseCssColor(paper.text).value).L < 0.4, `Body text must be primary ink, got ${paper.text}`);
+    assert.equal(paper.styleCount, 1, 'Transition guard must not stay in the page');
+    await page.evaluate((boost) => {
+      document.getElementById('page-transitions').remove();
+      window.__sbDispatchMessage({ type: 'PREVIEW_BOOST', boost });
+    }, autoBook.entries['example.org']);
 
     // Flip OS emulated media to LIGHT -> Auto polarity must cleanly suspend dark theme!
     await page.setEmulatedMedia([{ name: 'prefers-color-scheme', value: 'light' }]);
