@@ -17,7 +17,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { contrastRatio, parseCssColor } from '../src/domain/color.js';
+import { contrastRatio, parseCssColor, toOklch } from '../src/domain/color.js';
 import { launchHeadlessBrowser } from '../tests/e2e/cdp-driver.mjs';
 import { findExtensionResourcesDirs } from './sync-xcode.mjs';
 
@@ -288,6 +288,103 @@ async function verifyAmazonFixturesE2e(browser) {
   }
 }
 
+async function verifyAmazonHomepageE2e(browser) {
+  const page = await browser.openPage();
+  try {
+    await page.setViewport(1440, 900, 1);
+    await page.interceptUrls({
+      'https://www.amazon.co.uk/': {
+        body: fs.readFileSync(path.join(FIXTURES, 'amazon-homepage.html')),
+        contentType: 'text/html; charset=utf-8',
+      },
+    });
+    await page.addInitScript(`${buildExtensionShim(null)}\n${contentBundle}`);
+    await page.goto('https://www.amazon.co.uk/');
+    await new Promise((r) => setTimeout(r, 250));
+
+    const hp = await page.evaluate(() => {
+      const quadCell = document.querySelector('._cXVhZ_asin-container_EaHh8');
+      const quadImg = document.querySelector('img._cXVhZ_asin-image_2BYur');
+      const quadMeta = document.querySelector('._cXVhZ_asin-metadata_3BlP4');
+      const badge = document.querySelector('._cXVhZ_badgeLabel_rzdVa');
+      const badgeText = document.querySelector('._cXVhZ_badgeLabel_rzdVa .badge-text');
+      const badgeMsg = document.querySelector('._cXVhZ_asin-metadata_3BlP4 .badge-msg');
+      const arrow = document.querySelector('.gwm-navigation-right-button');
+      const navMain = document.getElementById('nav-main');
+      const alexaSub = document.querySelector('.nav-alexa-sub');
+      const singleWrap = document.querySelector('.single-card-img-wrap');
+      return {
+        siteAttr: document.documentElement.getAttribute('data-safari-boost-site'),
+        quadCellBg: getComputedStyle(quadCell).backgroundColor,
+        quadImgBlend: getComputedStyle(quadImg).mixBlendMode,
+        quadMetaBlend: getComputedStyle(quadMeta).mixBlendMode,
+        badgeBg: getComputedStyle(badge).backgroundColor,
+        badgeColor: getComputedStyle(badgeText).color,
+        badgeMsgBg: getComputedStyle(badgeMsg).backgroundColor,
+        badgeMsgColor: getComputedStyle(badgeMsg).color,
+        arrowBg: getComputedStyle(arrow).backgroundColor,
+        arrowBgImg: getComputedStyle(arrow).backgroundImage,
+        navMainBg: getComputedStyle(navMain).backgroundColor,
+        alexaSubColor: getComputedStyle(alexaSub).color,
+        singleWrapBg: getComputedStyle(singleWrap).backgroundColor,
+      };
+    });
+
+    assert.equal(hp.siteAttr, 'amazon');
+
+    // 1. Quad tile matte frame is light (> 0.70 L) so multiply blends white background seamlessly without blacking out
+    const quadCellL = toOklch(parseCssColor(hp.quadCellBg).value).L;
+    assert.ok(quadCellL >= 0.72, `Quad tile must stay light matte frame when preserveWhiteProductCards is on, got ${hp.quadCellBg} (L=${quadCellL.toFixed(2)})`);
+    assert.equal(hp.quadImgBlend, 'multiply');
+
+    // 2. Metadata wrapper MUST neutralize mix-blend-mode so deal badges NEVER crush to dark maroon
+    assert.equal(hp.quadMetaBlend, 'normal', 'Quad metadata wrapper must neutralize mix-blend-mode to normal');
+    const badgeBgL = toOklch(parseCssColor(hp.badgeBg).value).L;
+    assert.ok(badgeBgL >= 0.44, `Deal badge red must stay vivid, got ${hp.badgeBg} (L=${badgeBgL.toFixed(2)})`);
+    assertContrastAA(hp.badgeColor, hp.badgeBg, 'Amazon homepage deal badge inner text');
+    assert.equal(hp.badgeMsgBg, 'rgba(0, 0, 0, 0)', 'Deal badge message must stay transparent on matte tile');
+    assertContrastAA(hp.badgeMsgColor, hp.quadCellBg, 'Amazon homepage Limited time deal text');
+
+    // 3. Carousel arrow button must be dark-themed (not stark white) with crisp CSS arrow
+    const arrowL = toOklch(parseCssColor(hp.arrowBg).value).L;
+    assert.ok(arrowL < 0.40, `Carousel arrow button must be dark themed, got ${hp.arrowBg}`);
+    assert.equal(hp.arrowBgImg, 'none', 'Carousel arrow dark-stroke inline SVG should be replaced by theme-aware chevron');
+
+    // 4. Top subnav `alexa for shopping` secondary text must pass WCAG AA against #nav-main
+    assertContrastAA(hp.alexaSubColor, hp.navMainBg, 'Amazon subnav alexa for shopping text');
+
+    // 5. Bottom-row single product card uses matte product frame (not stark raw #ffffff)
+    assert.notEqual(hp.singleWrapBg, 'rgb(255, 255, 255)', 'Single product card should use matte --sb-product-frame-bg, not raw #ffffff');
+
+    // 6. Toggle preserveWhiteProductCards OFF -> quad tile goes dark AND img mix-blend-mode neutralizes to `normal`!
+    await page.evaluate(() => {
+      window.__sbDispatchMessage({
+        type: 'PREVIEW_BOOST',
+        boost: {
+          scopeKey: 'amazon.*',
+          enabled: true,
+          polarity: 'dark',
+          source: { kind: 'preset', presetId: 'amazon-amber' },
+          tuning: { contrast: 1, brightness: 1, imageDim: 0.1, preserveWhiteProductCards: false },
+          customCss: '',
+        },
+      });
+    });
+    const offFrames = await page.evaluate(() => ({
+      quadCellBg: getComputedStyle(document.querySelector('._cXVhZ_asin-container_EaHh8')).backgroundColor,
+      quadImgBlend: getComputedStyle(document.querySelector('img._cXVhZ_asin-image_2BYur')).mixBlendMode,
+      quadMetaBlend: getComputedStyle(document.querySelector('._cXVhZ_asin-metadata_3BlP4')).mixBlendMode,
+    }));
+    assert.ok(toOklch(parseCssColor(offFrames.quadCellBg).value).L < 0.40, 'Quad tile should darken when product frames are disabled');
+    assert.equal(offFrames.quadImgBlend, 'normal', 'Quad IMG must neutralize multiply to normal when tile is dark');
+    assert.equal(offFrames.quadMetaBlend, 'normal');
+
+    assert.deepEqual(page.getErrors(), [], `Amazon homepage E2E errors: ${page.getErrors().join('; ')}`);
+  } finally {
+    await page.close();
+  }
+}
+
 async function verifyAutoPolarityAndZeroFoucE2e(browser) {
   const page = await browser.openPage();
   try {
@@ -446,6 +543,7 @@ async function main() {
   try {
     await runSuite('Popup UI real-browser layout, Tint Pad interaction & messaging', () => verifyPopupE2e(browser));
     await runSuite('Amazon Search & PDP real-browser CSS cascade, contrast & clean revert', () => verifyAmazonFixturesE2e(browser));
+    await runSuite('Amazon Homepage (quad tiles, blend modes, deal badges, carousel arrows, subnav)', () => verifyAmazonHomepageE2e(browser));
     await runSuite('Auto prefers-color-scheme live emulation & zero-FOUC document_start paint', () => verifyAutoPolarityAndZeroFoucE2e(browser));
     if (RUN_LIVE) {
       await runSuite('Live websites (Hacker News + Amazon) real-browser verification', () => verifyLiveSitesE2e(browser));

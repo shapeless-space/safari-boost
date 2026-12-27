@@ -30,12 +30,15 @@ const MEDIA_TAGS = new Set([
   'AUDIO',
 ]);
 
+const DARKENING_BLEND_MODES = new Set(['multiply', 'darken', 'color-burn', 'plus-darker']);
+
 export const SurfaceDecision = defineAdt('SurfaceDecision', {
   Preserve: () => ({}),
   Transparent: () => ({}),
   RemapSolid: (color) => ({ color, css: formatCss(color) }),
   RemapGradient: (css) => ({ css }),
   RemapShadow: (css) => ({ css }),
+  RemapBlendMode: (value) => ({ value }),
 });
 
 export function isProtectedMedia(tagName, backgroundImage) {
@@ -74,6 +77,14 @@ function decideDarkBackground(rgba, lch, category, theme, isInteractive) {
   if (isInteractive) {
     return SurfaceDecision.RemapSolid(
       toRgba(Color.Oklch(clamp(lch.L, 0.34, 0.78), clamp(lch.C, 0.06, 0.18), lch.h, rgba.a))
+    );
+  }
+
+  // Vivid mid-tone semantic badges (e.g. #cc0c39 red deal pills, green/blue status pills):
+  // keep them vibrant and readable with white text instead of crushing into muddy dark maroon
+  if (lch.L >= 0.35 && lch.L <= 0.65 && lch.C >= 0.11) {
+    return SurfaceDecision.RemapSolid(
+      toRgba(Color.Oklch(clamp(lch.L, 0.45, 0.60), clamp(lch.C, 0.11, 0.21), lch.h, rgba.a))
     );
   }
 
@@ -235,4 +246,16 @@ export function decideBoxShadow(cssBoxShadow, theme) {
   });
 
   return changed ? SurfaceDecision.RemapShadow(replaced) : SurfaceDecision.Preserve();
+}
+
+/**
+ * Neutralizes darkening blend modes (`multiply`, `darken`, `color-burn`, `plus-darker`)
+ * whenever an element sits over a dark effective background so photos and badges never black out.
+ */
+export function decideBlendMode(cssMixBlendMode, effectiveBgColor, theme) {
+  if (!theme || !theme.isDark) return SurfaceDecision.Preserve();
+  const mode = String(cssMixBlendMode || 'normal').trim().toLowerCase();
+  if (!DARKENING_BLEND_MODES.has(mode)) return SurfaceDecision.Preserve();
+  const bg = effectiveBgColor || theme.colors.bg0;
+  return toOklch(bg).L < 0.52 ? SurfaceDecision.RemapBlendMode('normal') : SurfaceDecision.Preserve();
 }

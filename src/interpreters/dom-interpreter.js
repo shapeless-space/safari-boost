@@ -10,6 +10,7 @@ import { parseCssColor } from '../domain/color.js';
 import {
   decideBackground,
   decideBackgroundImage,
+  decideBlendMode,
   decideBorder,
   decideBoxShadow,
   decideText,
@@ -46,6 +47,7 @@ const TRACKED_PROPS = Object.freeze([
   ['borderLeftColor', 'border-left-color'],
   ['backgroundImage', 'background-image'],
   ['boxShadow', 'box-shadow'],
+  ['mixBlendMode', 'mix-blend-mode'],
 ]);
 
 function restoreProp(el, cssProp, orig) {
@@ -124,6 +126,7 @@ export function createDomInterpreter({ doc, win }) {
         borderLeftWidth: computed.borderLeftWidth || '0px',
         backgroundImage: computed.backgroundImage || 'none',
         boxShadow: computed.boxShadow || 'none',
+        mixBlendMode: computed.mixBlendMode || 'normal',
         fontSize: computed.fontSize || '16px',
       },
       effectiveBgColor: null,
@@ -152,11 +155,24 @@ export function createDomInterpreter({ doc, win }) {
     const rec = captureSnapshot(el);
     const orig = rec.computed;
 
-    if (isProtectedMedia(tag, orig.backgroundImage)) {
+    if (activeProfile && activeProfile.shouldPreserve(el)) {
       rec.effectiveBgColor = parentBgColor;
       return parentBgColor;
     }
-    if (activeProfile && activeProfile.shouldPreserve(el)) {
+
+    if (isProtectedMedia(tag, orig.backgroundImage)) {
+      // Never color-remap media, but still neutralize darkening mix-blend-mode over dark surfaces
+      const mediaBlend = decideBlendMode(orig.mixBlendMode, parentBgColor, activeTheme);
+      match(mediaBlend, {
+        RemapBlendMode: ({ value }) => {
+          el.style.setProperty('mix-blend-mode', value, 'important');
+          mappedElements.add(el);
+          el.setAttribute('data-sb-mapped', '1');
+        },
+        _: () => {
+          if (mappedElements.has(el)) restoreProp(el, 'mix-blend-mode', rec.inlineProps.mixBlendMode);
+        },
+      });
       rec.effectiveBgColor = parentBgColor;
       return parentBgColor;
     }
@@ -185,6 +201,19 @@ export function createDomInterpreter({ doc, win }) {
       },
       RemapGradient: () => {},
       RemapShadow: () => {},
+      RemapBlendMode: () => {},
+    });
+
+    // 1b. Blend mode neutralization (prevents blacked-out wrappers/badges over dark surfaces)
+    const blendDecision = decideBlendMode(orig.mixBlendMode, parentBgColor, activeTheme);
+    match(blendDecision, {
+      RemapBlendMode: ({ value }) => {
+        el.style.setProperty('mix-blend-mode', value, 'important');
+        touched = true;
+      },
+      _: () => {
+        if (mappedElements.has(el)) restoreProp(el, 'mix-blend-mode', rec.inlineProps.mixBlendMode);
+      },
     });
 
     // 2. Gradient decision

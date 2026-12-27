@@ -1587,6 +1587,7 @@ const amazonProfile = Object.freeze({
   shouldPreserve: (element) => {
     if (!element) return false;
     const cls = element.classList;
+    const classStr = typeof element.getAttribute === 'function' ? element.getAttribute('class') || '' : '';
     if (cls) {
       const preservedClasses = [
         'a-icon-star',
@@ -1599,6 +1600,14 @@ const amazonProfile = Object.freeze({
         'nav-search-submit-text',
         's-product-image-container',
         's-image',
+        'a-amazon-image',
+        'aok-dm-img-container-bg',
+        'gwm-navigation-left-button',
+        'gwm-navigation-right-button',
+        'a-carousel-goto-prevpage',
+        'a-carousel-goto-nextpage',
+        'feed-control-left',
+        'feed-control-right',
         'a-button-primary',
       ];
       if (preservedClasses.some((name) => cls.contains(name))) return true;
@@ -1610,7 +1619,19 @@ const amazonProfile = Object.freeze({
         return true;
       }
     }
-    if (typeof element.closest === 'function' && element.closest('.s-product-image-container, #imgTagWrapperId')) {
+    if (
+      classStr.includes('_asin-container_') ||
+      classStr.includes('_asin-image-container_') ||
+      classStr.includes('_asin-image_') ||
+      classStr.includes('_asin-metadata_') ||
+      classStr.includes('_badgeLabel_')
+    ) {
+      return true;
+    }
+    if (
+      typeof element.closest === 'function' &&
+      element.closest('.s-product-image-container, #imgTagWrapperId, .aok-dm-img-container-bg, [class*="_asin-image-container_"], [class*="_asin-metadata_"]')
+    ) {
       return true;
     }
     const id = element.id || '';
@@ -1661,8 +1682,25 @@ ${root} #nav-subnav {
 ${root} #navbar a,
 ${root} #nav-belt .nav-line-2,
 ${root} #nav-main .nav-a,
+${root} #nav-main button,
+${root} #nav-main span:not(.nav-alexa-brand),
+${root} #nav-xshop a,
+${root} #nav-xshop button,
+${root} #nav-xshop span:not(.nav-alexa-brand),
 ${root} #nav-subnav .nav-a {
   color: var(--sb-text) !important;
+}
+
+${root} #nav-main svg [fill="#0f1111"],
+${root} #nav-main svg [fill="#0F1111"],
+${root} #nav-main svg [fill="#111"],
+${root} #nav-main svg [fill="#111111"],
+${root} #nav-main svg [fill="#232f3e"],
+${root} #nav-main svg [fill="#232F3E"],
+${root} #nav-main svg [fill="#000"],
+${root} #nav-main svg [fill="#000000"],
+${root} #nav-main svg [fill="black"] {
+  fill: var(--sb-text) !important;
 }
 
 ${root} #navbar .nav-line-1 {
@@ -1748,6 +1786,8 @@ ${root} .a-box-inner {
 
 /* White-Background Product Image Frames (never inverted!) */
 ${root} img.s-image,
+${root} img.a-amazon-image,
+${root} img[class*="_asin-image_"],
 ${root} #landingImage,
 ${root} #imgTagWrapperId img,
 ${root} #altImages img,
@@ -1757,16 +1797,42 @@ ${root} .sc-product-image {
 }
 
 ${root} img.s-image:hover,
+${root} img.a-amazon-image:hover,
+${root} img[class*="_asin-image_"]:hover,
 ${root} #landingImage:hover,
 ${root} #imgTagWrapperId img:hover {
   filter: none !important;
+}
+
+/* Homepage quad-grid metadata & deal badges: NEVER multiply against dark tiles */
+${root} [class*="_asin-metadata_"],
+${root} [class*="_asin-metadata_"] *:not([class*="_badgeLabel_"]) {
+  mix-blend-mode: normal !important;
+  background-color: transparent !important;
+}
+
+${root} [class*="_badgeLabel_"],
+${root} [data-a-badge-color="sx-lightning-deal-red"] .a-badge-label {
+  background-color: #cc0c39 !important;
+  color: #ffffff !important;
+  mix-blend-mode: normal !important;
+}
+
+${root} .a-cardui-header svg [fill="#0f1111"],
+${root} .a-cardui-header svg [fill="#0F1111"],
+${root} .a-cardui-header svg [fill="#111"],
+${root} .a-cardui-header svg [fill="#000"],
+${root} .a-cardui-header svg path {
+  fill: var(--sb-text-secondary) !important;
 }
 
 ${root}[data-safari-boost-product-frames="on"] .s-product-image-container,
 ${root}[data-safari-boost-product-frames="on"] .s-image-square-aspect,
 ${root}[data-safari-boost-product-frames="on"] .s-image-fixed-height,
 ${root}[data-safari-boost-product-frames="on"] #imgTagWrapperId,
-${root}[data-safari-boost-product-frames="on"] #main-image-container .imgTagWrapper {
+${root}[data-safari-boost-product-frames="on"] #main-image-container .imgTagWrapper,
+${root}[data-safari-boost-product-frames="on"] [class*="_asin-container_"],
+${root}[data-safari-boost-product-frames="on"] .aok-dm-img-container-bg {
   background-color: var(--sb-product-frame-bg) !important;
   border-radius: 10px !important;
   overflow: hidden !important;
@@ -1775,14 +1841,90 @@ ${root}[data-safari-boost-product-frames="on"] #main-image-container .imgTagWrap
 
 ${root}[data-safari-boost-product-frames="on"] .s-product-image-container a,
 ${root}[data-safari-boost-product-frames="on"] .s-product-image-container div,
-${root}[data-safari-boost-product-frames="on"] .s-product-image-container span {
+${root}[data-safari-boost-product-frames="on"] .s-product-image-container span,
+${root}[data-safari-boost-product-frames="on"] [class*="_asin-container_"] [class*="_asin-image-container_"],
+${root}[data-safari-boost-product-frames="on"] [class*="_asin-container_"] a {
   background-color: transparent !important;
+  border-color: transparent !important;
 }
 
-${root}[data-safari-boost-product-frames="on"] img.s-image,
+${root}[data-safari-boost-product-frames="on"] [class*="_asin-container_"] [class*="_asin-metadata_"],
+${root}[data-safari-boost-product-frames="on"] [class*="_asin-container_"] [class*="_asin-metadata_"] *:not([class*="_badgeLabel_"]) {
+  color: #9e0a2e !important;
+}
+
+${root}[data-safari-boost-product-frames="on"] [class*="_asin-container_"] [class*="_asin-metadata_"] [class*="_badgeLabel_"],
+${root}[data-safari-boost-product-frames="on"] [class*="_asin-container_"] [class*="_asin-metadata_"] [class*="_badgeLabel_"] *,
+${root} [class*="_badgeLabel_"],
+${root} [class*="_badgeLabel_"] * {
+  background-color: #cc0c39 !important;
+  color: #ffffff !important;
+  mix-blend-mode: normal !important;
+}
+
+${root}[data-safari-boost-product-frames="on"] .s-product-image-container img.s-image,
+${root}[data-safari-boost-product-frames="on"] [class*="_asin-container_"] img,
+${root}[data-safari-boost-product-frames="on"] .aok-dm-img-container-bg img,
 ${root}[data-safari-boost-product-frames="on"] #landingImage,
 ${root}[data-safari-boost-product-frames="on"] #imgTagWrapperId img {
   mix-blend-mode: multiply !important;
+  border-radius: 8px !important;
+}
+
+/* When matte product frames are disabled, keep dark tiles & neutralize multiply so photos stay bright */
+${root}:not([data-safari-boost-product-frames="on"]) [class*="_asin-container_"],
+${root}:not([data-safari-boost-product-frames="on"]) .aok-dm-img-container-bg {
+  background-color: var(--sb-bg2) !important;
+  border-radius: 10px !important;
+  border: 1px solid var(--sb-border-subtle) !important;
+}
+
+${root}:not([data-safari-boost-product-frames="on"]) img.a-amazon-image,
+${root}:not([data-safari-boost-product-frames="on"]) img[class*="_asin-image_"] {
+  mix-blend-mode: normal !important;
+  border-radius: 8px !important;
+}
+
+/* Homepage & Feed Carousel Navigation Arrows (dark themed with crisp theme-adaptive chevrons) */
+${root} .gwm-navigation-left-button,
+${root} .gwm-navigation-right-button,
+${root} .a-carousel-goto-prevpage,
+${root} .a-carousel-goto-nextpage,
+${root} .feed-control-left,
+${root} .feed-control-right {
+  background-color: var(--sb-bg2) !important;
+  border: 1px solid var(--sb-border-strong) !important;
+  border-radius: 8px !important;
+  color: var(--sb-text) !important;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45) !important;
+}
+
+${root} .gwm-navigation-left-button:hover,
+${root} .gwm-navigation-right-button:hover,
+${root} .a-carousel-goto-prevpage:hover,
+${root} .a-carousel-goto-nextpage:hover,
+${root} .feed-control-left:hover,
+${root} .feed-control-right:hover {
+  background-color: var(--sb-bg3) !important;
+}
+
+${root} .gwm-navigation-left-button,
+${root} .gwm-navigation-right-button {
+  background-image: none !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+}
+
+${root} .gwm-navigation-left-button::after,
+${root} .gwm-navigation-right-button::after {
+  content: "" !important;
+  display: block !important;
+  width: 11px !important;
+  height: 11px !important;
+  border-top: 2.5px solid var(--sb-text) !important;
+  border-right: 2.5px solid var(--sb-text) !important;
+  transform: rotate(45deg) !important;
 }
 
 /* Sidebar Filter Checkboxes */
@@ -1972,7 +2114,7 @@ exports.amazonProfile = amazonProfile;
 const { defineAdt, match } = __require("foundation/adt.js");
 const { Err, Ok, isOk, tryCatchResult } = __require("foundation/result.js");
 const { parseCssColor } = __require("domain/color.js");
-const { decideBackground, decideBackgroundImage, decideBorder, decideBoxShadow, decideText, isProtectedMedia } = __require("domain/surface.js");
+const { decideBackground, decideBackgroundImage, decideBlendMode, decideBorder, decideBoxShadow, decideText, isProtectedMedia } = __require("domain/surface.js");
 const { STYLE_IDS, compileStylesheets } = __require("interpreters/stylesheet.js");
 const DomError = defineAdt('DomError', {
   DocumentUnavailable: () => ({ code: 'DOM_UNAVAILABLE', message: 'Document root is unavailable' }),
@@ -2003,6 +2145,7 @@ const TRACKED_PROPS = Object.freeze([
   ['borderLeftColor', 'border-left-color'],
   ['backgroundImage', 'background-image'],
   ['boxShadow', 'box-shadow'],
+  ['mixBlendMode', 'mix-blend-mode'],
 ]);
 
 function restoreProp(el, cssProp, orig) {
@@ -2081,6 +2224,7 @@ function createDomInterpreter({ doc, win }) {
         borderLeftWidth: computed.borderLeftWidth || '0px',
         backgroundImage: computed.backgroundImage || 'none',
         boxShadow: computed.boxShadow || 'none',
+        mixBlendMode: computed.mixBlendMode || 'normal',
         fontSize: computed.fontSize || '16px',
       },
       effectiveBgColor: null,
@@ -2109,11 +2253,24 @@ function createDomInterpreter({ doc, win }) {
     const rec = captureSnapshot(el);
     const orig = rec.computed;
 
-    if (isProtectedMedia(tag, orig.backgroundImage)) {
+    if (activeProfile && activeProfile.shouldPreserve(el)) {
       rec.effectiveBgColor = parentBgColor;
       return parentBgColor;
     }
-    if (activeProfile && activeProfile.shouldPreserve(el)) {
+
+    if (isProtectedMedia(tag, orig.backgroundImage)) {
+      // Never color-remap media, but still neutralize darkening mix-blend-mode over dark surfaces
+      const mediaBlend = decideBlendMode(orig.mixBlendMode, parentBgColor, activeTheme);
+      match(mediaBlend, {
+        RemapBlendMode: ({ value }) => {
+          el.style.setProperty('mix-blend-mode', value, 'important');
+          mappedElements.add(el);
+          el.setAttribute('data-sb-mapped', '1');
+        },
+        _: () => {
+          if (mappedElements.has(el)) restoreProp(el, 'mix-blend-mode', rec.inlineProps.mixBlendMode);
+        },
+      });
       rec.effectiveBgColor = parentBgColor;
       return parentBgColor;
     }
@@ -2142,6 +2299,19 @@ function createDomInterpreter({ doc, win }) {
       },
       RemapGradient: () => {},
       RemapShadow: () => {},
+      RemapBlendMode: () => {},
+    });
+
+    // 1b. Blend mode neutralization (prevents blacked-out wrappers/badges over dark surfaces)
+    const blendDecision = decideBlendMode(orig.mixBlendMode, parentBgColor, activeTheme);
+    match(blendDecision, {
+      RemapBlendMode: ({ value }) => {
+        el.style.setProperty('mix-blend-mode', value, 'important');
+        touched = true;
+      },
+      _: () => {
+        if (mappedElements.has(el)) restoreProp(el, 'mix-blend-mode', rec.inlineProps.mixBlendMode);
+      },
     });
 
     // 2. Gradient decision
@@ -2388,12 +2558,15 @@ const MEDIA_TAGS = new Set([
   'SOURCE',
   'AUDIO',
 ]);
+
+const DARKENING_BLEND_MODES = new Set(['multiply', 'darken', 'color-burn', 'plus-darker']);
 const SurfaceDecision = defineAdt('SurfaceDecision', {
   Preserve: () => ({}),
   Transparent: () => ({}),
   RemapSolid: (color) => ({ color, css: formatCss(color) }),
   RemapGradient: (css) => ({ css }),
   RemapShadow: (css) => ({ css }),
+  RemapBlendMode: (value) => ({ value }),
 });
 function isProtectedMedia(tagName, backgroundImage) {
   if (MEDIA_TAGS.has(String(tagName || '').toUpperCase())) return true;
@@ -2431,6 +2604,14 @@ function decideDarkBackground(rgba, lch, category, theme, isInteractive) {
   if (isInteractive) {
     return SurfaceDecision.RemapSolid(
       toRgba(Color.Oklch(clamp(lch.L, 0.34, 0.78), clamp(lch.C, 0.06, 0.18), lch.h, rgba.a))
+    );
+  }
+
+  // Vivid mid-tone semantic badges (e.g. #cc0c39 red deal pills, green/blue status pills):
+  // keep them vibrant and readable with white text instead of crushing into muddy dark maroon
+  if (lch.L >= 0.35 && lch.L <= 0.65 && lch.C >= 0.11) {
+    return SurfaceDecision.RemapSolid(
+      toRgba(Color.Oklch(clamp(lch.L, 0.45, 0.60), clamp(lch.C, 0.11, 0.21), lch.h, rgba.a))
     );
   }
 
@@ -2589,12 +2770,25 @@ function decideBoxShadow(cssBoxShadow, theme) {
   return changed ? SurfaceDecision.RemapShadow(replaced) : SurfaceDecision.Preserve();
 }
 
+/**
+ * Neutralizes darkening blend modes (`multiply`, `darken`, `color-burn`, `plus-darker`)
+ * whenever an element sits over a dark effective background so photos and badges never black out.
+ */
+function decideBlendMode(cssMixBlendMode, effectiveBgColor, theme) {
+  if (!theme || !theme.isDark) return SurfaceDecision.Preserve();
+  const mode = String(cssMixBlendMode || 'normal').trim().toLowerCase();
+  if (!DARKENING_BLEND_MODES.has(mode)) return SurfaceDecision.Preserve();
+  const bg = effectiveBgColor || theme.colors.bg0;
+  return toOklch(bg).L < 0.52 ? SurfaceDecision.RemapBlendMode('normal') : SurfaceDecision.Preserve();
+}
+
 exports.isProtectedMedia = isProtectedMedia;
 exports.decideBackground = decideBackground;
 exports.decideText = decideText;
 exports.decideBorder = decideBorder;
 exports.decideBackgroundImage = decideBackgroundImage;
 exports.decideBoxShadow = decideBoxShadow;
+exports.decideBlendMode = decideBlendMode;
 exports.SurfaceDecision = SurfaceDecision;
 
   };

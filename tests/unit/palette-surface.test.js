@@ -10,6 +10,7 @@ import {
   SurfaceDecision,
   decideBackground,
   decideBackgroundImage,
+  decideBlendMode,
   decideBorder,
   decideBoxShadow,
   decideText,
@@ -106,6 +107,22 @@ test('SurfaceDecision ADT classifies backgrounds, semantic text, media protectio
   assert.equal(decideBorder('#d5d9d9', theme.colors.bg1, theme).css, theme.hex.borderSubtle);
   assert.equal(decideBoxShadow('inset 0 1px 0 rgba(255, 255, 255, 0.8)', theme)._tag, 'RemapShadow');
   assert.equal(SurfaceDecision.is(gradDecision), true);
+
+  // Darkening mix-blend-modes over dark surfaces must be neutralized to `normal`
+  for (const mode of ['multiply', 'darken', 'color-burn', 'plus-darker']) {
+    const bd = decideBlendMode(mode, theme.colors.bg1, theme);
+    assert.equal(bd._tag, 'RemapBlendMode', `Expected RemapBlendMode for ${mode} on dark bg`);
+    assert.equal(bd.value, 'normal');
+  }
+  // Over a light matte product frame, multiply stays preserved
+  assert.equal(decideBlendMode('multiply', parseCssColor('#e5e7eb').value, theme)._tag, 'Preserve');
+  assert.equal(decideBlendMode('normal', theme.colors.bg1, theme)._tag, 'Preserve');
+
+  // Vivid semantic deal badge (#cc0c39) stays vivid & readable with white text on dark themes
+  const dealBadgeBg = decideBackground('#cc0c39', theme);
+  assert.equal(dealBadgeBg._tag, 'RemapSolid');
+  assert.ok(toOklch(dealBadgeBg.color).L >= 0.44, `Deal badge red crushed too dark: L=${toOklch(dealBadgeBg.color).L}`);
+  assert.ok(contrastRatio(parseCssColor('#ffffff').value, dealBadgeBg.color) >= 4.5);
 });
 
 test('SiteProfile composition, RenderPlan ADT compilation, and RuntimeCommand protocol decoding', () => {

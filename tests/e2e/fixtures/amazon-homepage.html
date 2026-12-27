@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Amazon.co.uk: Homepage Fixture</title>
+    <style>
+      body { margin: 0; background: #e3e6e6; color: #0f1111; font-family: Arial, sans-serif; }
+      #navbar { background: #131921; color: #ffffff; }
+      #nav-main { background: #232f3e; padding: 8px 16px; display: flex; gap: 16px; align-items: center; }
+      #nav-xshop { display: flex; gap: 14px; align-items: center; }
+      #nav-xshop a.nav-a { color: #ffffff; text-decoration: none; font-size: 13px; }
+      .nav-alexa-link { display: inline-flex; align-items: center; gap: 5px; color: #111111; text-decoration: none; }
+      .nav-alexa-brand { color: #00a8e1; font-weight: 700; }
+      .nav-alexa-sub { color: #222222; font-size: 12px; }
+      .gateway-row { display: grid; grid-template-columns: 320px 320px; gap: 16px; padding: 16px; position: relative; }
+      .a-cardui { background: #ffffff; border-radius: 8px; padding: 16px; position: relative; }
+      .quad-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+      ._cXVhZ_asin-container_EaHh8 { background: #f7f7f7; border-radius: 6px; padding: 8px; position: relative; }
+      ._cXVhZ_asin-image-container_HtS1I { background: transparent; display: flex; justify-content: center; }
+      img._cXVhZ_asin-image_2BYur { width: 110px; height: 90px; mix-blend-mode: multiply; }
+      ._cXVhZ_asin-metadata_3BlP4 { mix-blend-mode: multiply; margin-top: 6px; }
+      ._cXVhZ_badgeLabel_rzdVa { display: inline-block; background: #cc0c39; color: #ffffff; padding: 3px 7px; border-radius: 3px; font-size: 12px; font-weight: 700; }
+      .gwm-navigation-right-button {
+        position: absolute; right: 16px; top: 120px; width: 48px; height: 100px;
+        background-color: #ffffff;
+        background-image: url("data:image/svg+xml,%3Csvg width='24' height='24' viewBox='0 0 24 24' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M8 4l8 8-8 8' stroke='%230F1111' stroke-width='2' fill='none'/%3E%3C/svg%3E");
+        background-repeat: no-repeat; background-position: center;
+      }
+      .single-card-img-wrap { background: #ffffff; padding: 10px; display: flex; justify-content: center; }
+      .single-card-img-wrap img.a-amazon-image { width: 120px; height: 120px; }
+    </style>
+  </head>
+  <body>
+    <header id="navbar">
+      <div id="nav-main">
+        <a id="nav-hamburger-menu" class="nav-a" href="#">All</a>
+        <div id="nav-xshop">
+          <a id="nav-alexa-shopping" class="nav-a nav-alexa-link" href="/alexa">
+            <span class="nav-alexa-brand">alexa</span>
+            <span class="nav-alexa-sub">for shopping</span>
+          </a>
+          <a class="nav-a" href="/deals">Today's Deals</a>
+          <a class="nav-a" href="/vouchers">Vouchers</a>
+        </div>
+      </div>
+    </header>
+
+    <section class="gateway-row">
+      <!-- 2x2 Quad-Grid Card (Continue shopping deals) -->
+      <div class="a-cardui _cXVhZ_mosaic-card_1C-_R" data-card-metrics-id="quad-multi-asin-card_mobile-gateway_0">
+        <h2>Continue shopping deals</h2>
+        <div class="quad-grid">
+          <div class="a-section _cXVhZ_asin-container_EaHh8">
+            <div class="a-section _cXVhZ_asin-image-container_HtS1I aok-dm-img-container-bg">
+              <img class="a-amazon-image _cXVhZ_asin-image_2BYur" alt="Rode Mic" src="data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='110' height='90'><rect width='110' height='90' fill='white'/><rect x='25' y='20' width='60' height='50' rx='6' fill='%23222'/></svg>" />
+            </div>
+            <div class="a-section _cXVhZ_asin-metadata_3BlP4">
+              <div class="_cXVhZ_badgeLabel_rzdVa"><span class="badge-text">34% off</span></div>
+              <span class="badge-msg">Limited time deal</span>
+            </div>
+          </div>
+          <div class="a-section _cXVhZ_asin-container_EaHh8">
+            <div class="a-section _cXVhZ_asin-image-container_HtS1I aok-dm-img-container-bg">
+              <img class="a-amazon-image _cXVhZ_asin-image_2BYur" alt="Stream Deck" src="data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='110' height='90'><rect width='110' height='90' fill='white'/><rect x='20' y='25' width='70' height='45' rx='6' fill='%23111'/></svg>" />
+            </div>
+            <div class="a-section _cXVhZ_asin-metadata_3BlP4">
+              <div class="_cXVhZ_badgeLabel_rzdVa">15% off</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Bottom-row single product card (Keep shopping for) -->
+      <div class="a-cardui gwm-widget">
+        <h2>Keep shopping for</h2>
+        <div class="single-card-img-wrap aok-dm-img-container-bg">
+          <img class="a-amazon-image" alt="Zinc 30" src="data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='120' height='120'><rect width='120' height='120' fill='white'/><rect x='35' y='20' width='50' height='80' rx='6' fill='%23334155'/></svg>" />
+        </div>
+      </div>
+
+      <!-- Carousel next button -->
+      <a class="gwm-navigation-right-button" aria-label="Carousel next slide" href="#"></a>
+    </section>
+  </body>
+</html>

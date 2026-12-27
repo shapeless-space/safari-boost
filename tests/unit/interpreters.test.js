@@ -133,6 +133,42 @@ test('DomInterpreter with amazonProfile protects product frames, stars, search s
   assert.ok(contrastRatio(stockColor, buyBoxBg) >= 4.5);
 });
 
+test('DomInterpreter generically neutralizes mix-blend-mode: multiply on media and metadata over darkened surfaces and restores it on Revert', () => {
+  const { doc, win } = createFakeDomEnv({ includeBody: true });
+
+  const tile = doc.createElement('div', { backgroundColor: '#f7f7f7', color: '#111111' });
+  const photo = doc.createElement('img', { backgroundColor: 'rgba(0,0,0,0)', mixBlendMode: 'multiply' });
+  const meta = doc.createElement('div', { backgroundColor: 'rgba(0,0,0,0)', color: '#ffffff', mixBlendMode: 'multiply' });
+  meta.style.setProperty('mix-blend-mode', 'multiply');
+  const badge = doc.createElement('span', { backgroundColor: '#cc0c39', color: '#ffffff' });
+  meta.appendChild(badge);
+  tile.appendChild(photo);
+  tile.appendChild(meta);
+  doc.body.appendChild(tile);
+
+  const boost = createBoost(Scope.ExactHost('shop.example.com'), {
+    enabled: true,
+    polarity: Polarity.Dark(),
+    source: PaletteSource.Preset('obsidian'),
+  });
+  const res = resolveTheme(boost, { systemPrefersDark: true });
+  const dom = createDomInterpreter({ doc, win });
+  dom.execute(compileRenderPlan(res, genericProfile, '', { hasBody: true }));
+
+  assert.equal(photo.style.getPropertyValue('mix-blend-mode'), 'normal', 'IMG mix-blend-mode: multiply must neutralize over dark tile');
+  assert.equal(meta.style.getPropertyValue('mix-blend-mode'), 'normal', 'Metadata wrapper mix-blend-mode: multiply must neutralize over dark tile');
+
+  // Badge stays vivid red with >= 4.5:1 contrast against white text
+  const mappedBadgeBg = parseCssColor(badge.style.getPropertyValue('background-color')).value;
+  const mappedBadgeFg = parseCssColor(badge.style.getPropertyValue('color')).value;
+  assert.ok(contrastRatio(mappedBadgeFg, mappedBadgeBg) >= 4.5);
+
+  // Revert restores original inline mix-blend-mode cleanly
+  dom.execute(compileRenderPlan(resolveTheme(createBoost(Scope.ExactHost('shop.example.com'), { enabled: false })), genericProfile, '', { hasBody: true }));
+  assert.equal(photo.hasAttribute('style'), false);
+  assert.equal(meta.style.getPropertyValue('mix-blend-mode'), 'multiply');
+});
+
 test('StorageInterpreter and RuntimeInterpreter return explicit Results without throwing', async () => {
   const storage = createStorageInterpreter(createMemoryStoragePort(), createMemoryFastCachePort());
   const loaded = await storage.loadBoostBook();
