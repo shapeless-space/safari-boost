@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Live surfaces</title>
+    <style>
+      :root { --hover-bg: #ffe8a3; }
+      body { margin: 0; padding: 16px; background: #ffffff; color: #111111; }
+      .badge::before { content: "new"; background: #ffffff; color: #222222; }
+      .tip::after { content: ""; display: block; width: 0; height: 0; border: 8px solid transparent; border-top-color: #ffffff; }
+      .tab { background: #ffffff; color: #222222; transition: background-color 0.3s, transform 0.3s; }
+      .tab.selected { background: #0b57d0; color: #ffffff; transform: translateX(40px); }
+      .row { background: #ffffff; }
+      .row:hover { background: #ffe08a; }
+      .row.locked.locked { background: #f5f5f5; }
+      .plain { padding: 4px; }
+      .plain:hover { background: var(--hover-bg); }
+      .outlined { outline: 2px solid #111111; }
+      .underlined { text-decoration: underline #111111; }
+      .icon:hover path { fill: #cc0000; }
+      .solid { display: inline-block; padding: 6px; border: 0; background: #ffffff; color: #1a73e8; }
+      .solid:hover { background: #1a73e8; color: #ffffff; }
+      .order { padding: 6px; border: 0; background: #ff9900; color: #111111; }
+      .order:hover { background: #d98200; }
+      .more { color: #0044cc; }
+      .more::after { content: " >"; }
+      .more:hover { color: #cc0000; }
+      .focusable { border: 0; background: #ffffff; }
+      .focusable:focus { background: #ffe08a; }
+      .focusable.on { color: #aa0000; }
+      .fade { background: #ffffff; transition: background-color 0.4s; }
+      .swatch, .utility, .variable { background: #ffffff; }
+      .night .swatch { background: #0b57d0; }
+      .night { & .nested { background: #0b57d0; } }
+      .utility:is(.night *) { background: #0b57d0; }
+      .variable { background: var(--swatch, #ffffff); }
+      body.tinted { --swatch: #0b57d0; }
+      .switch.open + .panel { background: #0b57d0; }
+      @media (min-width: 99999px) { .row:hover { background: #00ff00; } }
+    </style>
+  </head>
+  <body>
+    <div id="badge" class="badge">Badge</div>
+    <div id="tip" class="tip">Tip</div>
+    <div id="tab" class="tab">Tab</div>
+    <div id="row" class="row">Row <b id="row-child" style="background: #ffffff">child</b></div>
+    <div id="locked" class="row locked">Locked row</div>
+    <div id="plain" class="plain">Plain</div>
+    <div id="inline" style="background: #ffffff; color: #222222">Inline</div>
+    <div id="outlined" class="outlined">Outlined</div>
+    <div id="underlined" class="underlined">Underlined</div>
+    <svg id="icon" class="icon" width="24" height="24" viewBox="0 0 24 24"><path id="path" d="M0 0h24v24H0z" fill="#111111" /></svg>
+    <svg width="24" height="24" viewBox="0 0 24 24">
+      <circle id="disc" cx="12" cy="12" r="12" fill="#000000" /><path id="check" d="M6 12l4 4 8-8" fill="none" stroke="#ffffff" />
+    </svg>
+    <button id="solid" class="solid"><span id="solid-text">Solid <b id="solid-deep">deep</b></span></button>
+    <button id="order" class="order">Order</button>
+    <a id="more" class="more"><span id="more-text">More</span></a>
+    <button id="focusable" class="focusable">Focusable</button>
+    <div id="lamp" class="swatch">Lamp</div>
+    <div id="nested" class="swatch nested">Nested</div>
+    <div id="utility" class="utility">Utility</div>
+    <div id="variable" class="variable">Variable</div>
+    <div id="switch" class="switch">Switch</div><div id="panel" class="panel swatch">Panel</div>
+    <input id="field" value="text" />
+  </body>
+</html>

@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Fieldnotes</title>
+    <style>
+      * { box-sizing: border-box; }
+      html { overflow: hidden; }
+      body { margin: 0; background: #ffffff; color: #1c1c1e; font: 17px/1.55 -apple-system, "Helvetica Neue", sans-serif; }
+      a { color: #0a58ca; text-decoration: none; }
+      header { display: flex; align-items: center; gap: 28px; padding: 18px 48px; border-bottom: 1px solid #e2e2e6; background: #fafafa; }
+      header strong { font: 700 22px Georgia, serif; margin-right: auto; }
+      header a { color: #44444a; font-size: 15px; }
+      .cta { background: #1a5fb4; color: #ffffff; padding: 8px 16px; border-radius: 8px; font-size: 15px; }
+      main { padding: 36px 48px; max-width: 1240px; }
+      .hero { display: grid; grid-template-columns: 1.1fr 1fr; gap: 40px; align-items: center; }
+      h1 { font: 700 46px/1.12 Georgia, serif; margin: 8px 0 16px; }
+      .kicker { color: #6b6b72; font-size: 14px; }
+      .hero p { color: #3c3c42; margin: 0 0 14px; }
+      svg { display: block; width: 100%; border-radius: 14px; }
+      .cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 24px; margin-top: 36px; }
+      .card { background: #f6f6f8; border: 1px solid #e2e2e6; border-radius: 14px; padding: 20px; }
+      .card h2 { font: 600 20px Georgia, serif; margin: 0 0 8px; }
+      .card p { margin: 0 0 12px; color: #4a4a50; font-size: 15px; }
+      .tag { display: inline-block; background: #e6f4ea; color: #14612b; border-radius: 6px; padding: 2px 9px; font-size: 13px; }
+      .tag.warm { background: #fdf0dc; color: #7a4a00; }
+      .tag.cool { background: #e4eefc; color: #174a8c; }
+    </style>
+  </head>
+  <body>
+    <header><strong>Fieldnotes</strong><a href="#">Trails</a><a href="#">Journal</a><a href="#">Maps</a><a class="cta" href="#">Subscribe</a></header>
+    <main>
+      <section class="hero">
+        <div>
+          <div class="kicker">Journal · 8 min read</div>
+          <h1>Walking the ridge before sunrise</h1>
+          <p>The path climbs slowly through pine and granite. By five the valley is still dark, and the only light is the thin line along the eastern peaks.</p>
+          <p>We carried little: water, a map, and <a href="#">a short list of things to notice</a>.</p>
+        </div>
+        <svg viewBox="0 0 560 340" role="img" aria-label="Mountains at sunrise">
+          <defs><linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3b4a8f" /><stop offset=".55" stop-color="#e58f7b" /><stop offset="1" stop-color="#ffd59a" /></linearGradient></defs>
+          <rect width="560" height="340" fill="url(#sky)" /><circle cx="392" cy="196" r="34" fill="#fff1cf" />
+          <path d="M0 236 100 150l78 66 96-106 104 116 70-52 112 90v76H0z" fill="#6b5b95" /><path d="M0 284 130 204l92 64 120-78 98 74 120-52v128H0z" fill="#3a3560" /><path d="M0 318 180 268l160 44 220-52v80H0z" fill="#1f1d3a" />
+        </svg>
+      </section>
+      <section class="cards">
+        <article class="card"><h2>What to pack</h2><p>Seven items that earned their weight, and three that stayed home.</p><span class="tag">Beginner</span></article>
+        <article class="card"><h2>Reading the weather</h2><p>Cloud shapes worth knowing before you leave the treeline.</p><span class="tag warm">Seasonal</span></article>
+        <article class="card"><h2>Maps without signal</h2><p>How to plan a route that works when your phone does not.</p><span class="tag cool">Guide</span></article>
+      </section>
+    </main>
+  </body>
+</html>

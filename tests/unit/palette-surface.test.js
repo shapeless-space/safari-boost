@@ -99,7 +99,7 @@ test('SurfaceDecision ADT classifies backgrounds, semantic text, media protectio
 
   // url(...) background images are Preserved; light neutral gradients are RemapGradient
   assert.equal(decideBackgroundImage('url("https://m.media-amazon.com/a.jpg")', theme)._tag, 'Preserve');
-  const gradDecision = decideBackgroundImage('linear-gradient(#ffffff, #f3f3f3)', theme);
+  const gradDecision = decideBackgroundImage('linear-gradient(#ffffff, #f5f5f5)', theme);
   assert.equal(gradDecision._tag, 'RemapGradient');
   assert.ok(gradDecision.css.includes(theme.hex.bg0) && gradDecision.css.includes(theme.hex.bg1));
 

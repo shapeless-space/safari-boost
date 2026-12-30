@@ -34,6 +34,8 @@ function bootContentScript() {
   let currentBoost = null;
   let matchedScopeKey = formatScopeKey(recommendedScopeForHost(hostname));
   let isPreviewing = false;
+  let queuedPreview = null;
+  let paintedPlan = '';
 
   function applyBoost(boost, { persistCache = true } = {}) {
     currentBoost = boost;
@@ -43,9 +45,32 @@ function bootContentScript() {
     const plan = compileRenderPlan(resolution, siteProfile, boost ? boost.customCss : '', {
       hasBody: Boolean(document.body),
     });
+    // Releasing a slider previews, applies, and stores one theme: only the first needs a repaint.
+    // While the page still loads, repainting also picks up late styles, so nothing is skipped then.
+    const planKey = JSON.stringify(plan);
+    if (planKey === paintedPlan && document.readyState === 'complete') return { ok: true, active: dom.isActive() };
     const res = dom.execute(plan);
-    if (isErr(res)) console.warn(`[Safari Boost] ${res.error.code}: ${res.error.message}`);
+    paintedPlan = isOk(res) ? planKey : '';
+    if (isErr(res)) console.warn(`[SiteTint] ${res.error.code}: ${res.error.message}`);
     return { ok: isOk(res), active: dom.isActive() };
+  }
+
+  // Dragging a slider sends previews faster than a large page repaints: paint only the latest per frame
+  function previewBoost(boost) {
+    isPreviewing = true;
+    const isScheduled = queuedPreview !== null;
+    queuedPreview = boost;
+    if (isScheduled) return;
+    domPort.win.scheduleFrame(() => {
+      const latest = queuedPreview;
+      queuedPreview = null;
+      if (latest) applyBoost(latest, { persistCache: false });
+    });
+  }
+
+  function endPreview() {
+    isPreviewing = false;
+    queuedPreview = null;
   }
 
   function applyBook(book) {
@@ -106,7 +131,7 @@ function bootContentScript() {
 
   // 5. React to cross-tab storage updates
   storage.subscribeChanges((book) => {
-    isPreviewing = false;
+    endPreview();
     applyBook(book);
   });
 
@@ -114,15 +139,15 @@ function bootContentScript() {
   if (ext && ext.runtime && ext.runtime.onMessage) {
     const runtime = createRuntimeInterpreter({
       onPreviewBoost: (boost) => {
-        isPreviewing = true;
-        return applyBoost(boost, { persistCache: false });
+        previewBoost(boost);
+        return { ok: true, active: dom.isActive() };
       },
       onApplyBoost: (boost) => {
-        isPreviewing = false;
+        endPreview();
         return applyBoost(boost, { persistCache: true });
       },
       onResetBoost: () => {
-        isPreviewing = false;
+        endPreview();
         return applyBoost(null, { persistCache: true });
       },
       onQueryPageStatus: () => ({

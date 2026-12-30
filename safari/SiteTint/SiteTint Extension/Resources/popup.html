@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>SiteTint</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <div id="app" class="app">
+      <header class="header">
+        <div class="site-meta">
+          <div class="site-title-row">
+            <span class="brand-dot" id="brand-dot" aria-hidden="true"></span>
+            <h1 class="site-host" id="site-host">Loading…</h1>
+            <span class="site-badge hidden" id="site-badge">Amazon Polish</span>
+          </div>
+          <div class="scope-row">
+            <button type="button" class="scope-pill hidden" id="scope-toggle" title="Switch between regional domain family and exact host">
+              Scope: <strong id="scope-label">amazon.*</strong>
+            </button>
+            <span class="contrast-pill" id="contrast-pill" title="Live WCAG text-to-background contrast ratio">AAA · 16.6:1</span>
+          </div>
+        </div>
+        <label class="switch" title="Enable SiteTint for this site">
+          <input type="checkbox" id="toggle-enabled" />
+          <span class="switch-track"><span class="switch-thumb"></span></span>
+        </label>
+      </header>
+
+      <div class="notice hidden" id="restricted-notice">
+        SiteTint can’t theme internal Safari pages. Open any website (like <strong>amazon.com</strong>) to customize its palette.
+      </div>
+
+      <div class="mode-bar" role="radiogroup" aria-label="Theme polarity">
+        <button type="button" class="mode-btn" data-mode="dark" role="radio">Dark</button>
+        <button type="button" class="mode-btn" data-mode="auto" role="radio">Auto</button>
+        <button type="button" class="mode-btn" data-mode="light" role="radio">Light</button>
+      </div>
+
+      <nav class="tabs" role="tablist">
+        <button type="button" class="tab-btn active" data-tab="colors" role="tab">Colors</button>
+        <button type="button" class="tab-btn" data-tab="css" role="tab">Custom CSS</button>
+        <button type="button" class="tab-btn" data-tab="sites" role="tab">Sites</button>
+      </nav>
+
+      <section class="panel active" id="panel-colors" data-panel="colors">
+        <div class="section">
+          <div class="section-head">
+            <span class="section-label">2D Tint Pad</span>
+            <button type="button" class="text-btn" id="btn-neutral-tint">Neutral</button>
+          </div>
+          <div class="tint-pad-wrap" id="tint-pad-wrap">
+            <canvas id="tint-pad" width="324" height="96"></canvas>
+            <div class="tint-puck" id="tint-puck" aria-hidden="true"></div>
+          </div>
+        </div>
+
+        <div class="section">
+          <div class="section-head">
+            <span class="section-label">Presets</span>
+            <span class="section-hint" id="preset-name">Amber Gold</span>
+          </div>
+          <div class="preset-grid" id="preset-grid"></div>
+        </div>
+
+        <div class="section">
+          <div class="section-head">
+            <span class="section-label">Palette Tokens</span>
+          </div>
+          <div class="swatch-grid">
+            <label class="swatch-card">
+              <span class="swatch-input-wrap"><input type="color" id="color-background" /></span>
+              <span class="swatch-meta">
+                <span class="swatch-name">Canvas</span>
+                <code class="swatch-hex" id="hex-background">#111419</code>
+              </span>
+            </label>
+            <label class="swatch-card">
+              <span class="swatch-input-wrap"><input type="color" id="color-surface" /></span>
+              <span class="swatch-meta">
+                <span class="swatch-name">Surface</span>
+                <code class="swatch-hex" id="hex-surface">#191e26</code>
+              </span>
+            </label>
+            <label class="swatch-card">
+              <span class="swatch-input-wrap"><input type="color" id="color-text" /></span>
+              <span class="swatch-meta">
+                <span class="swatch-name">Text</span>
+                <code class="swatch-hex" id="hex-text">#f1f3f6</code>
+              </span>
+            </label>
+            <label class="swatch-card">
+              <span class="swatch-input-wrap"><input type="color" id="color-accent" /></span>
+              <span class="swatch-meta">
+                <span class="swatch-name">Accent</span>
+                <code class="swatch-hex" id="hex-accent">#f5a623</code>
+              </span>
+            </label>
+          </div>
+        </div>
+
+        <div class="section sliders">
+          <div class="slider-row">
+            <div class="slider-head">
+              <label for="slider-contrast">Contrast</label>
+              <span class="slider-val" id="val-contrast">100%</span>
+            </div>
+            <input type="range" id="slider-contrast" min="70" max="140" step="2" value="100" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head">
+              <label for="slider-brightness">Brightness</label>
+              <span class="slider-val" id="val-brightness">100%</span>
+            </div>
+            <input type="range" id="slider-brightness" min="70" max="130" step="2" value="100" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head">
+              <label for="slider-imagedim">Image Dimming</label>
+              <span class="slider-val" id="val-imagedim">10%</span>
+            </div>
+            <input type="range" id="slider-imagedim" min="0" max="50" step="2" value="10" />
+          </div>
+          <label class="checkbox-row">
+            <input type="checkbox" id="toggle-product-frames" checked />
+            <span>Soften white product cutouts</span>
+          </label>
+        </div>
+
+        <footer class="panel-footer">
+          <button type="button" class="secondary-btn" id="btn-reset-site">Reset Site</button>
+          <span class="status-text" data-status role="status">Live preview active</span>
+        </footer>
+      </section>
+
+      <section class="panel" id="panel-css" data-panel="css">
+        <div class="section">
+          <div class="section-head">
+            <span class="section-label">Per-Site Custom CSS</span>
+            <button type="button" class="text-btn" id="btn-clear-css">Clear</button>
+          </div>
+          <div class="chip-row">
+            <button type="button" class="chip-btn" data-snippet="hide-sponsored">+ Hide Amazon Sponsored</button>
+            <button type="button" class="chip-btn" data-snippet="reader-width">+ Focused Width</button>
+            <button type="button" class="chip-btn" data-snippet="rounded-cards">+ Extra Rounded Cards</button>
+          </div>
+          <textarea
+            id="custom-css"
+            class="css-editor"
+            spellcheck="false"
+            placeholder="/* Live CSS for this site. Use --sb-bg0, --sb-bg1, --sb-text, --sb-accent */"
+          ></textarea>
+          <span class="status-text" data-status role="status"></span>
+        </div>
+      </section>
+
+      <section class="panel" id="panel-sites" data-panel="sites">
+        <div class="section">
+          <label class="global-card">
+            <div>
+              <div class="global-title">Boost All Websites by Default</div>
+              <div class="global-sub">Applies default Obsidian dark palette to sites without custom rules</div>
+            </div>
+            <span class="switch small">
+              <input type="checkbox" id="toggle-global" />
+              <span class="switch-track"><span class="switch-thumb"></span></span>
+            </span>
+          </label>
+        </div>
+
+        <div class="section">
+          <div class="section-head">
+            <span class="section-label">Saved Site Boosts</span>
+            <span class="section-hint" id="sites-count">0 sites</span>
+          </div>
+          <div class="sites-list" id="sites-list"></div>
+        </div>
+
+        <footer class="panel-footer">
+          <button type="button" class="secondary-btn" id="btn-export">Export JSON</button>
+          <button type="button" class="secondary-btn" id="btn-import">Import JSON</button>
+          <input type="file" id="import-file" accept="application/json" class="hidden" />
+        </footer>
+        <span class="status-text" data-status role="status"></span>
+      </section>
+    </div>
+
+    <script src="popup.js"></script>
+  </body>
+</html>

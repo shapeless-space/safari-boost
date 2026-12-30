@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Automatic End-to-End Verification Layer for Safari Boost.
+ * Automatic End-to-End Verification Layer for SiteTint.
  *
  * Runs real headless Chromium (via zero-dependency CDP) against:
  *   1. Built Popup UI (layout non-truncation, unclipped Tint Pad puck, live messaging, zero errors)
@@ -230,6 +230,8 @@ async function verifyAmazonFixturesE2e(browser) {
         checkboxBgColor: checkbox.backgroundColor,
         imgMixBlend: img.mixBlendMode,
         innerWrapBg,
+        frameBg: getComputedStyle(document.querySelector('.s-product-image-container')).backgroundColor,
+        frameIcon: getComputedStyle(document.querySelector('.s-product-image-container .a-icon-heart-off')).backgroundColor,
         priceColor,
         savingsColor,
         ctaBg,
@@ -245,6 +247,7 @@ async function verifyAmazonFixturesE2e(browser) {
     assert.notEqual(search.checkboxBgColor, 'rgb(255, 255, 255)', 'Sidebar checkbox must not be bright white');
     assert.equal(search.imgMixBlend, 'multiply', 'Product image must blend seamlessly into matte frame');
     assert.equal(search.innerWrapBg, 'rgba(0, 0, 0, 0)', 'Inner product image wrapper must be transparent');
+    assertContrastAA(search.frameIcon, search.frameBg, 'Icon over a light product frame');
     assertContrastAA(search.priceColor, search.cardBg, 'Amazon search price');
     assertContrastAA(search.savingsColor, search.cardBg, 'Amazon search savings %');
     assertContrastAA(search.ctaText, search.ctaBg, 'Amazon Add to cart CTA');
@@ -263,6 +266,7 @@ async function verifyAmazonFixturesE2e(browser) {
         },
       });
     });
+    await nextFrame(page);
     const pineBodyBg = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
     assert.equal(pineBodyBg, 'rgb(15, 26, 22)', 'Live preset switch to Pine should update body canvas');
 
@@ -294,6 +298,102 @@ async function verifyAmazonFixturesE2e(browser) {
     assert.equal(pdp.landingMixBlend, 'multiply');
     assertContrastAA(pdp.inStockColor, pdp.buyBoxBg, 'Amazon PDP In Stock');
     assertContrastAA(pdp.deliveryColor, pdp.buyBoxBg, 'Amazon PDP delivery line');
+
+    // Quantity stepper glyphs come from a near-black sprite: they must be redrawn in legible ink
+    const readStepperIcons = () =>
+      page.evaluate(() =>
+        Array.from(document.querySelectorAll('[data-a-component="stepper"] .a-icon')).map((icon) => {
+          const computed = getComputedStyle(icon);
+          const pill = icon.closest('[data-a-component="stepper"]');
+          return {
+            label: `${pill.dataset.aType} ${icon.className}`,
+            sprite: computed.backgroundImage,
+            mask: computed.maskImage,
+            ink: computed.backgroundColor,
+            opacity: computed.opacity,
+            pillBg: getComputedStyle(pill).backgroundColor,
+          };
+        })
+      );
+    const assertStepperIcons = async (theme) => {
+      const icons = await readStepperIcons();
+      assert.equal(icons.length, 4);
+      for (const icon of icons) {
+        assert.equal(icon.sprite, 'none', `${theme} ${icon.label}: dark sprite must be replaced`);
+        assert.match(icon.mask, /^url\(/, `${theme} ${icon.label}: glyph must be drawn by a mask`);
+        assertContrastAA(icon.ink, icon.pillBg, `${theme} ${icon.label}`);
+        assert.equal(icon.opacity, icon.label.endsWith('-disabled') ? '0.45' : '1', `${theme} ${icon.label}: only disabled icons are dimmed`);
+      }
+    };
+    const assertRatingsAndGlyphs = async (theme) => {
+      const seen = await page.evaluate(() => {
+        const css = (selector) => getComputedStyle(document.querySelector(selector));
+        const star = css('#rating .a-icon-star');
+        return {
+          reviewsBg: css('#customerReviews').backgroundColor,
+          track: css('#histogramTable .a-meter').backgroundColor,
+          ratingBar: css('#histogramTable > .a-meter .a-meter-bar').backgroundColor,
+          progressBar: css('#histogramTable .a-progress-bar .a-meter-bar').backgroundColor,
+          starFill: star.backgroundImage,
+          starMask: star.maskImage,
+          glyphs: Array.from(document.querySelectorAll('#glyphs .a-icon'), (icon) => ({
+            name: icon.className,
+            sprite: getComputedStyle(icon).backgroundImage,
+            mask: getComputedStyle(icon).maskImage,
+            ink: getComputedStyle(icon).backgroundColor,
+            // The nearest painted surface behind the glyph
+            bg: (function surface(el) {
+              const bg = getComputedStyle(el).backgroundColor;
+              return bg === 'rgba(0, 0, 0, 0)' ? surface(el.parentElement) : bg;
+            })(icon.parentElement),
+          })),
+          expanderArrow: css('.a-icon-extender-expand').borderBottomColor,
+          keptSprites: Array.from(document.querySelectorAll('#photo-icons .a-icon'), (icon) => getComputedStyle(icon).backgroundImage),
+        };
+      });
+      const barHue = toOklch(parseCssColor(seen.ratingBar).value).h;
+      assert.ok(barHue > 50 && barHue < 95, `${theme}: rating bar must be gold, got ${seen.ratingBar}`);
+      const progressHue = toOklch(parseCssColor(seen.progressBar).value).h;
+      assert.ok(progressHue > 120 && progressHue < 175, `${theme}: progress bar must stay green, got ${seen.progressBar}`);
+      assertContrastAA(seen.ratingBar, seen.track, `${theme} rating bar`, 3);
+      assertContrastAA(seen.progressBar, seen.track, `${theme} progress bar`, 3);
+      assert.match(seen.starMask, /^url\(/, `${theme}: dark gray stars must be redrawn`);
+      assert.match(seen.starFill, /^linear-gradient\(.*70%/, `${theme}: 3.5 stars must fill 70%, got ${seen.starFill}`);
+      assert.equal(seen.glyphs.length, 5);
+      for (const glyph of seen.glyphs) {
+        assert.equal(glyph.sprite, 'none', `${theme} ${glyph.name}: dark sprite must be replaced`);
+        assert.match(glyph.mask, /^url\(/, `${theme} ${glyph.name}: glyph must be drawn by a mask`);
+        assertContrastAA(glyph.ink, glyph.bg, `${theme} ${glyph.name}`);
+      }
+      assertContrastAA(seen.expanderArrow, seen.reviewsBg, `${theme} "See more" arrow`);
+      assert.ok(seen.keptSprites.every((image) => image.startsWith('url(')), `${theme}: logos, orange stars and already-white icons keep their sprite`);
+    };
+    await assertStepperIcons('Dark');
+    await assertRatingsAndGlyphs('Dark');
+    await page.screenshot(path.join(ARTIFACTS, 'amazon-pdp-dark.png'));
+
+    await page.evaluate(() => {
+      window.__sbDispatchMessage({
+        type: 'PREVIEW_BOOST',
+        boost: {
+          scopeKey: 'amazon.*',
+          enabled: true,
+          polarity: 'light',
+          source: { kind: 'preset', presetId: 'paper' },
+          tuning: { contrast: 1, brightness: 1, imageDim: 0.1, preserveWhiteProductCards: true },
+          customCss: '',
+        },
+      });
+    });
+    await nextFrame(page);
+    await assertStepperIcons('Light');
+    await assertRatingsAndGlyphs('Light');
+
+    await page.evaluate(() => window.__sbDispatchMessage({ type: 'RESET_BOOST' }));
+    for (const icon of await readStepperIcons()) {
+      assert.match(icon.sprite, /^url\(/, `${icon.label}: reset must restore the page's own sprite`);
+      assert.equal(icon.mask, 'none');
+    }
     assert.deepEqual(page.getErrors(), [], `Amazon E2E errors: ${page.getErrors().join('; ')}`);
   } finally {
     await page.close();
@@ -382,6 +482,7 @@ async function verifyAmazonHomepageE2e(browser) {
         },
       });
     });
+    await nextFrame(page);
     const offFrames = await page.evaluate(() => ({
       quadCellBg: getComputedStyle(document.querySelector('._cXVhZ_asin-container_EaHh8')).backgroundColor,
       quadImgBlend: getComputedStyle(document.querySelector('img._cXVhZ_asin-image_2BYur')).mixBlendMode,
@@ -459,6 +560,7 @@ async function verifyAutoPolarityAndZeroFoucE2e(browser) {
       document.head.appendChild(style);
       window.__sbDispatchMessage({ type: 'PREVIEW_BOOST', boost });
     }, { ...autoBook.entries['example.org'], polarity: 'light', source: { kind: 'preset', presetId: 'paper' } });
+    await nextFrame(page);
     const paper = await page.evaluate(() => {
       const callout = document.querySelector('.callout');
       return {
@@ -477,6 +579,7 @@ async function verifyAutoPolarityAndZeroFoucE2e(browser) {
       document.getElementById('page-transitions').remove();
       window.__sbDispatchMessage({ type: 'PREVIEW_BOOST', boost });
     }, autoBook.entries['example.org']);
+    await nextFrame(page);
 
     // Flip OS emulated media to LIGHT -> Auto polarity must cleanly suspend dark theme!
     await page.setEmulatedMedia([{ name: 'prefers-color-scheme', value: 'light' }]);
@@ -493,6 +596,394 @@ async function verifyAutoPolarityAndZeroFoucE2e(browser) {
     await new Promise((r) => setTimeout(r, 150));
     const backToDark = await page.evaluate(() => document.documentElement.getAttribute('data-safari-boost'));
     assert.equal(backToDark, 'on');
+    assert.deepEqual(page.getErrors(), []);
+  } finally {
+    await page.close();
+  }
+}
+
+/** Previews are painted on the next frame. */
+const nextFrame = (page) => page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+
+async function verifyLiveSurfacesE2e(browser) {
+  const page = await browser.openPage();
+  const url = 'https://example.org/live';
+  const tuning = { contrast: 1, brightness: 1, imageDim: 0.1, preserveWhiteProductCards: true };
+  const entry = { scopeKey: 'example.org', enabled: true, polarity: 'dark', source: { kind: 'preset', presetId: 'obsidian' }, tuning, customCss: '' };
+  const settle = () => new Promise((r) => setTimeout(r, 120));
+  const css = (selector, prop, pseudo = null) =>
+    page.evaluate(({ selector, prop, pseudo }) => getComputedStyle(document.querySelector(selector), pseudo)[prop], { selector, prop, pseudo });
+  const lch = (value) => toOklch(parseCssColor(value).value);
+  try {
+    await page.setViewport(900, 700, 1);
+    await page.interceptUrls({ [url]: { body: fs.readFileSync(path.join(FIXTURES, 'live-surfaces.html')) } });
+    await page.addInitScript(
+      `${buildExtensionShim({ version: 2, global: { ...entry, scopeKey: '*', enabled: false }, entries: { 'example.org': entry } }, url)}\n${contentBundle}`
+    );
+    await page.goto(url);
+    await settle();
+    const pageBg = await css('body', 'backgroundColor');
+
+    // Surfaces that take no inline style of their own
+    const badgeBg = await css('#badge', 'backgroundColor', '::before');
+    assert.equal(badgeBg, pageBg, 'White ::before box must follow the page');
+    assertContrastAA(await css('#badge', 'color', '::before'), badgeBg, '::before text');
+    assert.equal(await css('#tip', 'borderTopColor', '::after'), pageBg, 'Tooltip arrow must match its surface');
+    assertContrastAA(await css('#path', 'fill'), pageBg, 'Dark SVG icon', 3);
+    assert.equal(await css('#disc', 'fill'), 'rgb(0, 0, 0)', 'Two-tone artwork must not be flattened');
+    assertContrastAA(await css('#outlined', 'outlineColor'), pageBg, 'Outline', 1.5);
+    assertContrastAA(await css('#underlined', 'textDecorationColor'), pageBg, 'Underline');
+    assertContrastAA(await css('#field', 'caretColor'), await css('#field', 'backgroundColor'), 'Caret');
+
+    // Hover: remapped, does not leak into children, respects the page's cascade, and ends cleanly
+    const rowBg = await css('#row', 'backgroundColor');
+    const childBg = await css('#row-child', 'backgroundColor');
+    await page.hover('#row');
+    const rowHover = await css('#row', 'backgroundColor');
+    assert.notEqual(rowHover, rowBg, 'Hover color must show');
+    assert.ok(lch(rowHover).L < 0.45 && lch(rowHover).C > 0.03, `Hover must be a dark tinted surface, got ${rowHover}`);
+    assertContrastAA(await css('#row', 'color'), rowHover, 'Text on hovered row');
+    assert.equal(await css('#row-child', 'backgroundColor'), childBg, 'Hover color must not leak into children');
+    const lockedBg = await css('#locked', 'backgroundColor');
+    await page.hover('#locked');
+    assert.equal(await css('#locked', 'backgroundColor'), lockedBg, 'A stronger resting rule must beat :hover');
+    await page.hover('#plain');
+    assert.ok(lch(await css('#plain', 'backgroundColor')).L < 0.45, 'Hover on a transparent element must be themed');
+    const iconFill = await css('#path', 'fill');
+    await page.hover('#icon');
+    assert.notEqual(await css('#path', 'fill'), iconFill, 'Icon hover color must show');
+    // Text that inherits its color must follow the hovered element, or it vanishes into the new background
+    await page.hover('#solid');
+    const solidHover = await css('#solid', 'backgroundColor');
+    assertContrastAA(await css('#solid-text', 'color'), solidHover, 'Child text on hovered button');
+    assertContrastAA(await css('#solid-deep', 'color'), solidHover, 'Nested text on hovered button');
+    await page.hover('#order');
+    assertContrastAA(await css('#order', 'color'), await css('#order', 'backgroundColor'), 'Text when only the background hovers');
+    const moreText = await css('#more-text', 'color');
+    const moreArrow = await css('#more', 'color', '::after');
+    await page.hover('#more');
+    assert.notEqual(await css('#more-text', 'color'), moreText, 'Link text must follow link hover');
+    assert.notEqual(await css('#more', 'color', '::after'), moreArrow, 'Generated text must follow link hover');
+    await page.hover();
+    assert.equal(await css('#row', 'backgroundColor'), rowBg, 'Hover color must end with the hover');
+
+    // Class change made while hovered, on an element that also animates
+    const restingTab = await css('#tab', 'backgroundColor');
+    await page.hover('#tab');
+    await page.evaluate(() => {
+      const tab = document.getElementById('tab');
+      window.__slid = false;
+      tab.addEventListener('transitionrun', (e) => { if (e.propertyName === 'transform') window.__slid = true; });
+      tab.classList.add('selected');
+    });
+    await new Promise((r) => setTimeout(r, 450));
+    const selected = await css('#tab', 'backgroundColor');
+    assert.ok(lch(selected).C > 0.08, `Selected tab must turn blue, got ${selected}`);
+    assertContrastAA(await css('#tab', 'color'), selected, 'Selected tab text');
+    assert.equal(await page.evaluate(() => window.__slid), true, 'Page movement transitions must survive a repaint');
+    await page.evaluate(() => document.getElementById('tab').classList.remove('selected'));
+    await page.hover();
+    await new Promise((r) => setTimeout(r, 450));
+    assert.equal(await css('#tab', 'backgroundColor'), restingTab, 'Deselected tab must return to its resting color');
+
+    // Class change made while focused: the focus color must not become the resting color
+    const restingFocusable = await css('#focusable', 'backgroundColor');
+    await page.evaluate(() => { const el = document.getElementById('focusable'); el.focus(); el.classList.add('on'); });
+    await settle();
+    await page.evaluate(() => document.getElementById('focusable').blur());
+    await settle();
+    assert.equal(await css('#focusable', 'backgroundColor'), restingFocusable, 'Focus color must end with focus');
+
+    // A new element must appear in its themed color, not fade in from the page's white
+    const firstPaint = await page.evaluate(async () => {
+      const frame = () => new Promise((r) => requestAnimationFrame(r));
+      const el = document.createElement('div');
+      el.className = 'fade';
+      document.body.append(el);
+      for (let i = 0; i < 3; i++) await frame();
+      const color = getComputedStyle(el).backgroundColor;
+      el.remove();
+      return color;
+    });
+    assert.equal(firstPaint, pageBg, 'Added element must not flash');
+
+    // A burst of inline writes is throttled, but the color it ends on is still themed
+    await page.evaluate(async () => {
+      const el = document.getElementById('inline');
+      for (let i = 0; i <= 40; i++) {
+        el.style.background = i % 2 ? '#ffffff' : '#ffeeaa';
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      }
+    });
+    await new Promise((r) => setTimeout(r, 1100));
+    assert.ok(lch(await css('#inline', 'backgroundColor')).L < 0.45, 'Last color of a burst must be themed');
+
+    // Class changes on the root or an earlier sibling recolor exactly the elements the page's rules name
+    const themed = async (selector) => lch(await css(selector, 'backgroundColor'));
+    const restingLamp = await css('#lamp', 'backgroundColor');
+    for (const [target, name, reached] of [
+      ['html', 'night', ['#lamp', '#nested', '#utility']],
+      ['body', 'tinted', ['#variable']],
+      ['#switch', 'open', ['#panel']],
+    ]) {
+      const toggle = () => page.evaluate(({ target, name }) => document.querySelector(target).classList.toggle(name), { target, name });
+      await toggle();
+      await settle();
+      for (const selector of reached) assert.ok((await themed(selector)).C > 0.05, `${target}.${name} must recolor ${selector}`);
+      await toggle();
+      await settle();
+      for (const selector of reached) assert.equal(await css(selector, 'backgroundColor'), restingLamp, `${selector} must return to rest`);
+    }
+
+    // Dragging a slider: many previews in one frame cost one repaint, and applying the last costs none
+    const drag = await page.evaluate(async (boost) => {
+      const frame = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      const read = window.getComputedStyle;
+      let reads = 0;
+      window.getComputedStyle = (el, pseudo) => { if (el.id === 'lamp') reads++; return read.call(window, el, pseudo); };
+      const send = (type, brightness) => window.__sbDispatchMessage({ type, boost: { ...boost, tuning: { ...boost.tuning, brightness } } });
+      for (let i = 1; i <= 10; i++) send('PREVIEW_BOOST', 1 + i / 100);
+      await frame();
+      const previews = reads;
+      const color = read(document.getElementById('lamp')).backgroundColor;
+      send('APPLY_BOOST', 1.1);
+      const applied = reads - previews;
+      send('PREVIEW_BOOST', 1.2);
+      send('APPLY_BOOST', 1.1);
+      await frame();
+      const isStale = read(document.getElementById('lamp')).backgroundColor !== color;
+      send('APPLY_BOOST', 1);
+      window.getComputedStyle = read;
+      return { previews, applied, isStale };
+    }, entry);
+    assert.deepEqual(drag, { previews: 1, applied: 0, isStale: false }, 'Previews must be painted once per frame');
+
+    // Inline colors written by page scripts
+    await page.evaluate(() => { document.getElementById('inline').style.background = '#ffe08a'; });
+    await settle();
+    const inlineBg = await css('#inline', 'backgroundColor');
+    assert.ok(lch(inlineBg).L < 0.45, `Inline write must be themed, got ${inlineBg}`);
+    assertContrastAA(await css('#inline', 'color'), inlineBg, 'Text after inline write');
+
+    // Our own writes must not feed the observer, and revert must leave nothing behind
+    const writes = await page.evaluate(async () => {
+      let count = 0;
+      const obs = new MutationObserver((records) => { count += records.length; });
+      obs.observe(document.documentElement, { subtree: true, childList: true, attributes: true });
+      await new Promise((r) => setTimeout(r, 300));
+      obs.disconnect();
+      return count;
+    });
+    assert.equal(writes, 0, 'The extension must be idle when the page is');
+    const leftovers = await page.evaluate(() => {
+      window.__sbDispatchMessage({ type: 'RESET_BOOST' });
+      return {
+        marks: document.querySelectorAll('[data-sb-mapped], [data-sb-before], [data-sb-after], [data-sb-inherits], [data-sb-reading], [data-safari-boost-style]').length,
+        inline: document.getElementById('inline').style.backgroundColor,
+        styled: Array.from(document.querySelectorAll('[style]'), (el) => `${el.id || el.tagName}: ${el.getAttribute('style')}`),
+        fill: getComputedStyle(document.getElementById('path')).fill,
+      };
+    });
+    assert.deepEqual(leftovers, {
+      marks: 0,
+      inline: 'rgb(255, 224, 138)',
+      styled: ['row-child: background: rgb(255, 255, 255);', 'inline: background: rgb(255, 224, 138); color: rgb(34, 34, 34);'],
+      fill: 'rgb(17, 17, 17)',
+    });
+    assert.deepEqual(page.getErrors(), []);
+  } finally {
+    await page.close();
+  }
+}
+
+async function verifyLateStylesheetsE2e(browser) {
+  const page = await browser.openPage();
+  const origin = 'https://example.org';
+  const url = `${origin}/late`;
+  const tuning = { contrast: 1, brightness: 1, imageDim: 0.1, preserveWhiteProductCards: true };
+  const entry = { scopeKey: 'example.org', enabled: true, polarity: 'dark', source: { kind: 'preset', presetId: 'obsidian' }, tuning, customCss: '' };
+  const settle = (ms = 150) => new Promise((r) => setTimeout(r, ms));
+  const css = (selector, prop) =>
+    page.evaluate(({ selector, prop }) => getComputedStyle(document.querySelector(selector))[prop], { selector, prop });
+  const lch = (value) => toOklch(parseCssColor(value).value);
+  const text = (body, more = {}) => ({ body, contentType: 'text/css; charset=utf-8', ...more });
+  const addLink = (href) =>
+    page.evaluate((href) => new Promise((resolve) => {
+      const link = Object.assign(document.createElement('link'), { rel: 'stylesheet', href });
+      link.onload = resolve;
+      document.head.append(link);
+    }), href);
+  /** Counts how often each element's own style is read while `work` runs, leaving out pseudo-elements. */
+  const readsDuring = async (work) => {
+    await page.evaluate(() => {
+      const read = window.getComputedStyle;
+      window.__reads = {};
+      window.__stopReads = () => { window.getComputedStyle = read; return window.__reads; };
+      window.getComputedStyle = (el, pseudo) => { if (el.id && !pseudo) window.__reads[el.id] = (window.__reads[el.id] || 0) + 1; return read.call(window, el, pseudo); };
+    });
+    await work();
+    return page.evaluate(() => window.__stopReads());
+  };
+  const assertBlue = async (selector, label) => {
+    const bg = await css(selector, 'backgroundColor');
+    assert.ok(lch(bg).C > 0.08 && lch(bg).L < 0.65, `${label}: must take its new color, got ${bg}`);
+    assertContrastAA(await css(selector, 'color'), bg, label);
+  };
+  try {
+    await page.setViewport(900, 700, 1);
+    await page.interceptUrls({
+      [url]: { body: fs.readFileSync(path.join(FIXTURES, 'late-styles.html')) },
+      [`${origin}/slow.css`]: text('.slow { background: #ffffff; color: #222222; border: 1px solid #dddddd; }', { delayMs: 500 }),
+      [`${origin}/lazy.css`]: text('.lazy { background: #0b57d0; color: #ffffff; }'),
+      ...Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`https://cdn.example.net/burst-${i}.css`, text(`.b${i} { color: red; }`)])),
+      'https://cdn.example.net/cross.css': text('.cross { background: #0b57d0; color: #ffffff; } .hovered:hover { background: #ffe08a; }'),
+    });
+    // Records what was painted before the slow sheet arrived
+    await page.addInitScript(
+      `${buildExtensionShim({ version: 2, global: { ...entry, scopeKey: '*', enabled: false }, entries: { 'example.org': entry } }, url)}\n${contentBundle}
+      document.addEventListener('DOMContentLoaded', () => setTimeout(() => {
+        window.__paintedEarly = Boolean(document.querySelector('#slow[data-sb-mapped]')) && !Array.from(document.styleSheets).some((s) => /slow/.test(s.href));
+      }, 60));`
+    );
+    await page.goto(url);
+    await settle();
+    assert.equal(await page.evaluate(() => window.__paintedEarly), true, 'The page must be painted before its slow stylesheet loads');
+
+    // 1. A link in <head> that finishes after the first paint
+    const slowBg = await css('#slow', 'backgroundColor');
+    assert.ok(lch(slowBg).L < 0.45, `Slow stylesheet's white card must turn dark, got ${slowBg}`);
+    assertContrastAA(await css('#slow-text', 'color'), slowBg, 'Text on a late card');
+    assert.ok(lch(await css('#slow', 'borderTopColor')).L < 0.6, 'Late border must be themed');
+
+    // 2. A sheet scripts may not read, loaded while the pointer rests on an element it gives a hover color
+    const restingHovered = await css('#hovered', 'backgroundColor');
+    await page.hover('#hovered');
+    await addLink('https://cdn.example.net/cross.css');
+    await settle();
+    await assertBlue('#cross', 'Cross-origin sheet');
+    await page.hover();
+    await settle();
+    assert.equal(await css('#hovered', 'backgroundColor'), restingHovered, 'A hover color read while loading must end with the hover');
+
+    // 3. An injected <style> repaints what it matches and nothing else, then its removal undoes it
+    const restingInjected = await css('#injected', 'backgroundColor');
+    const reads = await readsDuring(async () => {
+      await page.evaluate(() => {
+        const style = Object.assign(document.createElement('style'), { id: 'late-style', textContent: '.injected { background: #0b57d0; color: #ffffff; }' });
+        document.head.append(style);
+      });
+      await settle();
+    });
+    await assertBlue('#injected', 'Injected style');
+    assert.equal(reads.quiet, undefined, 'Elements a small sheet does not match must not be read again');
+    assert.equal(reads.injected, 1, 'One new sheet must cost one repaint');
+    await page.evaluate(() => { document.getElementById('late-style').textContent = '.injected { background: #ffffff; }'; });
+    await settle();
+    assert.ok(lch(await css('#injected', 'backgroundColor')).L < 0.45, 'Rewritten <style> must be themed');
+    await page.evaluate(() => document.getElementById('late-style').remove());
+    await settle();
+    assert.equal(await css('#injected', 'backgroundColor'), restingInjected, 'Removing a sheet must undo its color');
+
+    // 4. The common lazy-loading trick: a print sheet switched to all media, and back off
+    const restingLazy = await css('#lazy-card', 'backgroundColor');
+    await page.evaluate(() => { document.getElementById('lazy').media = 'all'; });
+    await settle();
+    await assertBlue('#lazy-card', 'Lazy sheet');
+    await page.evaluate(() => { document.getElementById('lazy').disabled = true; });
+    await settle();
+    assert.equal(await css('#lazy-card', 'backgroundColor'), restingLazy, 'Disabling a sheet must undo its color');
+
+    // 5. A color variable set on the root can recolor anything
+    await page.evaluate(() => {
+      document.head.append(Object.assign(document.createElement('style'), { textContent: ':root { --late: #0b57d0; }' }));
+    });
+    await settle();
+    await assertBlue('#variable', 'Late root variable');
+
+    // 6. Many unreadable sheets in a row must not repaint the page once each
+    const burst = await readsDuring(async () => {
+      await page.evaluate(async () => {
+        const load = (i) => new Promise((resolve) => {
+          const link = Object.assign(document.createElement('link'), { rel: 'stylesheet', href: `https://cdn.example.net/burst-${i}.css` });
+          link.onload = resolve;
+          document.head.append(link);
+        });
+        for (let i = 0; i < 12; i++) {
+          await load(i);
+          await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        }
+      });
+      await settle(700);
+    });
+    assert.ok(burst.quiet >= 1 && burst.quiet <= 4, `12 sheets in a row must share repaints, got ${burst.quiet}`);
+
+    // 7. Cascade order: a rule repeated after its rival wins again, and so does a sheet moved to the end
+    const addStyle = (id, text) =>
+      page.evaluate(({ id, text }) => document.head.append(Object.assign(document.createElement('style'), { id, textContent: text })), { id, text });
+    const BLUE = 'background: #0b57d0; color: #ffffff;';
+    await addStyle('first', `#injected { ${BLUE} }`);
+    await addStyle('second', '#injected { background: #ffffff; color: #111111; }');
+    await settle();
+    assert.ok(lch(await css('#injected', 'backgroundColor')).C < 0.03);
+    await page.evaluate(() => document.head.append(document.getElementById('first')));
+    await settle();
+    await assertBlue('#injected', 'Moved sheet');
+    await addStyle('third', '#injected { background: #ffffff; color: #111111; }');
+    await settle();
+    assert.ok(lch(await css('#injected', 'backgroundColor')).C < 0.03, 'Repeated rule must win over the one before it');
+    await page.evaluate(() => ['first', 'second', 'third'].forEach((id) => document.getElementById(id).remove()));
+
+    // 8. Rules that hold at rest, and borders whose width arrives after their color
+    await addStyle('rest', `#injected:not(:hover) { ${BLUE} } #quiet { border-color: #dddddd; }`);
+    await settle();
+    await assertBlue('#injected', ':not(:hover) rule');
+    await addStyle('width', '#quiet { border-width: 2px; border-style: solid; }');
+    await settle();
+    assert.ok(lch(await css('#quiet', 'borderTopColor')).L < 0.6, 'Border that becomes visible late must be themed');
+    await page.evaluate(() => ['rest', 'width'].forEach((id) => document.getElementById(id).remove()));
+
+    // 9. Breakpoints and the system appearance switch page colors without any DOM change
+    await addStyle('media', `@media (max-width: 700px) { #injected { ${BLUE} } } @media (prefers-color-scheme: light) { #quiet { ${BLUE} } }`);
+    await settle();
+    const wide = await css('#injected', 'backgroundColor');
+    await page.setViewport(600, 700, 1);
+    await page.setEmulatedMedia([{ name: 'prefers-color-scheme', value: 'light' }]);
+    await settle(600);
+    await assertBlue('#injected', 'Narrow breakpoint');
+    await assertBlue('#quiet', 'System appearance');
+    await page.setViewport(900, 700, 1);
+    await settle(600);
+    assert.equal(await css('#injected', 'backgroundColor'), wide, 'Leaving the breakpoint must undo its color');
+    await page.evaluate(() => document.getElementById('media').remove());
+
+    // 10. Rules inserted by script after a click, and off again through the sheet's own switch
+    await settle(1100);
+    await page.evaluate((blue) => {
+      document.querySelector('style').sheet.insertRule(`#injected { ${blue} }`, 0);
+      document.body.dispatchEvent(new Event('pointerup', { bubbles: true }));
+    }, BLUE);
+    await settle(400);
+    await assertBlue('#injected', 'Rule inserted by a click handler');
+    await page.evaluate(() => document.querySelector('style').sheet.deleteRule(0));
+
+    // 11. A page that replaces <head> or resets <html> must not lose the theme
+    await page.evaluate(() => {
+      document.head.replaceWith(document.head.cloneNode(false));
+      for (const { name } of [...document.documentElement.attributes]) document.documentElement.removeAttribute(name);
+    });
+    await settle();
+    assert.equal(await css('body', 'backgroundColor'), 'rgb(17, 18, 22)', 'Theme must survive a replaced <head>');
+    assert.equal(await page.evaluate(() => document.documentElement.getAttribute('data-safari-boost')), 'on');
+    await settle(1200);
+
+    // Idle afterwards, and fully reverted
+    const idle = await readsDuring(() => settle(300));
+    assert.deepEqual(idle, {}, 'Nothing may be read while the page is idle');
+    const marks = await page.evaluate(() => {
+      window.__sbDispatchMessage({ type: 'RESET_BOOST' });
+      return document.querySelectorAll('[data-sb-mapped], [data-sb-reading], [data-safari-boost-style]').length;
+    });
+    assert.equal(marks, 0);
     assert.deepEqual(page.getErrors(), []);
   } finally {
     await page.close();
@@ -524,9 +1015,9 @@ async function verifyMacOsBundleSyncE2e() {
     }
   }
 
-  const xcproj = fs.readFileSync(path.join(ROOT, 'safari', 'Safari Boost', 'Safari Boost.xcodeproj', 'project.xcproj'), 'utf8');
-  assert.ok(xcproj.includes('"PRODUCT_BUNDLE_IDENTIFIER": "app.safariboost.SafariBoost"'), 'Parent bundle ID must be app.safariboost.SafariBoost');
-  assert.ok(xcproj.includes('"PRODUCT_BUNDLE_IDENTIFIER": "app.safariboost.SafariBoost.Extension"'), 'Extension bundle ID must be prefixed by parent ID');
+  const xcproj = fs.readFileSync(path.join(ROOT, 'safari', 'SiteTint', 'SiteTint.xcodeproj', 'project.xcproj'), 'utf8');
+  assert.ok(xcproj.includes('"PRODUCT_BUNDLE_IDENTIFIER": "app.sitetint.SiteTint"'), 'Parent bundle ID must be app.sitetint.SiteTint');
+  assert.ok(xcproj.includes('"PRODUCT_BUNDLE_IDENTIFIER": "app.sitetint.SiteTint.Extension"'), 'Extension bundle ID must be prefixed by parent ID');
 }
 
 async function verifyLiveSitesE2e(browser) {
@@ -584,6 +1075,8 @@ async function main() {
     await runSuite('Amazon Search & PDP real-browser CSS cascade, contrast & clean revert', () => verifyAmazonFixturesE2e(browser));
     await runSuite('Amazon Homepage (quad tiles, blend modes, deal badges, carousel arrows, subnav)', () => verifyAmazonHomepageE2e(browser));
     await runSuite('Auto prefers-color-scheme live emulation & zero-FOUC document_start paint', () => verifyAutoPolarityAndZeroFoucE2e(browser));
+    await runSuite('Hover, class changes, pseudo-elements, SVG & page inline writes', () => verifyLiveSurfacesE2e(browser));
+    await runSuite('Stylesheets that load, change or leave after the first paint', () => verifyLateStylesheetsE2e(browser));
     if (RUN_LIVE) {
       await runSuite('Live websites (Hacker News + Amazon) real-browser verification', () => verifyLiveSitesE2e(browser));
     }

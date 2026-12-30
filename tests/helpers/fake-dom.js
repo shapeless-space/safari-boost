@@ -70,6 +70,8 @@ function createFakeClassList(owner) {
 
 function matchesSimpleSelector(el, selector) {
   const trimmed = selector.trim();
+  const list = /^:is\((.*)\)$/.exec(trimmed);
+  if (list) return list[1].split(',').some((part) => matchesSimpleSelector(el, part));
   if (trimmed.startsWith('#')) return el.id === trimmed.slice(1);
   if (trimmed.startsWith('.')) return el.classList.contains(trimmed.slice(1));
   return el.tagName === trimmed.toUpperCase();
@@ -134,6 +136,9 @@ export function createFakeElement(tagName, doc, computedDefaults = {}) {
     el._attrs.delete(name);
     if (name === 'style') el.style._props.clear();
   };
+  el.getElementsByTagName = () => el.children.flatMap((child) => [child, ...child.getElementsByTagName('*')]);
+  el.matches = (selector) => matchesSimpleSelector(el, selector);
+  el.querySelectorAll = (selector) => el.getElementsByTagName('*').filter((node) => node.matches(selector));
   el.closest = (selectorList) => {
     const selectors = selectorList.split(',');
     let cur = el;
@@ -167,6 +172,12 @@ export function createFakeElement(tagName, doc, computedDefaults = {}) {
 
 export function createFakeDomEnv({ includeBody = true, prefersDark = true } = {}) {
   const observers = new Set();
+  const listeners = new Set();
+  const listen = (types, cb) => {
+    const entry = { types, cb };
+    listeners.add(entry);
+    return { disconnect: () => listeners.delete(entry) };
+  };
   const rafQueue = [];
 
   const doc = {
@@ -216,6 +227,13 @@ export function createFakeDomEnv({ includeBody = true, prefersDark = true } = {}
       observers.add(obs);
       return obs;
     },
+    observeEvents: (types, cb) => listen(types, cb),
+    observeMedia: (media, cb) => listen([media], cb),
+    /** Reports an event such as `load` on `node`, or that a media query switched. */
+    emit(type, node) {
+      for (const entry of Array.from(listeners)) if (entry.types.includes(type)) entry.cb(node);
+    },
+    listenerCount: () => listeners.size,
     scheduleFrame(fn) {
       rafQueue.push(fn);
     },
@@ -224,7 +242,11 @@ export function createFakeDomEnv({ includeBody = true, prefersDark = true } = {}
         rafQueue.shift()();
       }
     },
-    getComputedStyle(el) {
+    delay(fn) {
+      rafQueue.push(fn);
+    },
+    getComputedStyle(el, pseudo) {
+      if (pseudo) return { content: 'none', ...(el._pseudo && el._pseudo[pseudo]) };
       const base = { ...(el._computedBase || {}) };
       for (const [k, entry] of el.style._props.entries()) {
         base[toCamel(k)] = entry.value;

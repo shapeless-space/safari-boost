@@ -2,11 +2,58 @@
  * Pure stylesheet compiler: Theme + SiteProfile + custom CSS -> declarative StylesheetSpecs.
  */
 
+import { READING_ATTR, STATE_VAR_PREFIX } from '../domain/state-rules.js';
+
 export const STYLE_IDS = Object.freeze({
+  stateReset: 'safari-boost-state-reset',
+  state: 'safari-boost-state',
   base: 'safari-boost-theme',
   site: 'safari-boost-site',
   custom: 'safari-boost-custom',
 });
+
+export const PSEUDO_NAMES = Object.freeze(['before', 'after']);
+
+export const PSEUDO_PROPS = Object.freeze([
+  'background-color',
+  'background-image',
+  'color',
+  'border-top-color',
+  'border-right-color',
+  'border-bottom-color',
+  'border-left-color',
+]);
+
+export const pseudoVar = (name, prop) => `--sb-${name}-${prop}`;
+
+// Pseudo-elements take no inline style, so their paint travels as variables on the host element
+const PSEUDO_CSS = PSEUDO_NAMES.flatMap((name) =>
+  PSEUDO_PROPS.map(
+    (prop) =>
+      `[data-sb-${name}~="${prop}"]::${name} { ${prop}: var(${STATE_VAR_PREFIX}${prop}, var(${pseudoVar(name, prop)})) !important; }`
+  )
+).join('\n');
+
+// Holds back only color transitions while page colors are read, so a menu that slides open still slides
+const READING_GUARD_CSS = ['', '::before', '::after']
+  .flatMap((pseudo) => [`[${READING_ATTR}]${pseudo}`, `[${READING_ATTR}] *${pseudo}`])
+  .join(', ')
+  .concat(
+    ' { transition-property: transform, translate, scale, rotate, opacity, visibility, width, height, max-width, ',
+    'max-height, top, right, bottom, left, margin, padding, clip-path, filter !important; }'
+  );
+
+/** Stops state colors inheriting from a hovered ancestor. Lowest layer, so any page rule outranks it. */
+export function compileStateResetCss(props) {
+  if (props.size === 0) return '';
+  const reset = (names) => names.map((prop) => `${STATE_VAR_PREFIX}${prop}: initial;`).join(' ');
+  const all = Array.from(props);
+  // Text that inherits its color keeps inheriting it when an ancestor changes state
+  return `@layer sb-state-reset {
+[data-sb-mapped] { ${reset(all.filter((prop) => prop !== 'color'))} }
+[data-sb-mapped]:not([data-sb-inherits]), [data-sb-mapped]::before, [data-sb-mapped]::after { ${reset(all)} }
+}`;
+}
 
 export function compileBaseCss(theme) {
   const h = theme.hex;
@@ -65,6 +112,7 @@ export function compileBaseCss(theme) {
   background-color: var(--sb-bg2) !important;
   color: var(--sb-text) !important;
   border-color: var(--sb-border-strong) !important;
+  caret-color: var(--sb-text) !important;
 }
 
 :root[data-safari-boost="on"] input::placeholder,
@@ -101,6 +149,10 @@ export function compileBaseCss(theme) {
 :root[data-safari-boost="on"] video:hover {
   filter: none;
 }
+
+${PSEUDO_CSS}
+
+${READING_GUARD_CSS}
 `;
 }
 

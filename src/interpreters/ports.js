@@ -76,16 +76,30 @@ export function createBrowserDomPort(doc = document, win = window) {
   return Object.freeze({
     doc,
     win: Object.freeze({
-      getComputedStyle: (el) => win.getComputedStyle(el),
+      getComputedStyle: (el, pseudo) => win.getComputedStyle(el, pseudo),
       scheduleFrame: (fn) =>
         typeof win.requestAnimationFrame === 'function'
           ? win.requestAnimationFrame(fn)
           : setTimeout(fn, 16),
+      delay: (fn, ms) => setTimeout(fn, ms),
       observeMutations: (target, cb) => {
         if (typeof win.MutationObserver !== 'function') return { disconnect: () => {} };
         const obs = new win.MutationObserver(cb);
-        obs.observe(target, { childList: true, subtree: true });
-        return { disconnect: () => obs.disconnect() };
+        obs.observe(target, { childList: true, subtree: true, attributes: true, attributeOldValue: true });
+        return { disconnect: () => obs.disconnect(), takeRecords: () => obs.takeRecords() };
+      },
+      // Caught on the way down, because `load` does not bubble and pages can stop the others.
+      // Element `load` events never reach the window, and `resize` only happens there.
+      observeEvents: (types, cb) => {
+        const targetOf = (type) => (type === 'resize' ? win : doc);
+        const listener = (event) => cb(event.target);
+        types.forEach((type) => targetOf(type).addEventListener(type, listener, { capture: true, passive: true }));
+        return { disconnect: () => types.forEach((type) => targetOf(type).removeEventListener(type, listener, { capture: true })) };
+      },
+      observeMedia: (media, cb) => {
+        const query = win.matchMedia(media);
+        query.addEventListener('change', cb);
+        return { disconnect: () => query.removeEventListener('change', cb) };
       },
       prefersDark: () => {
         const res = tryCatchResult(

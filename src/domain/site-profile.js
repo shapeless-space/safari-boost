@@ -5,6 +5,129 @@
 
 import { isAmazonHostname } from './scope.js';
 
+// Amazon ships these single-color icons as near-black pixels in an image sprite, which vanish on dark
+// surfaces. Logos, badges and multi-color icons are not listed: they keep their own artwork.
+const GLYPHS = Object.freeze({
+  plus: { box: '16 16', path: "<path d='M8 2.5v11M2.5 8h11' stroke-width='2'/>" },
+  minus: { box: '16 16', path: "<path d='M2.5 8h11' stroke-width='2'/>" },
+  bin: { box: '16 16', path: "<path d='M2.5 4h11M6 4V2.5h4V4M4 4l.7 9.5h6.6L12 4M6.7 6.5v4.5M9.3 6.5v4.5' stroke-width='1.3'/>" },
+  cross: { box: '12 12', path: "<path d='M2 2l8 8M10 2l-8 8' stroke-width='2'/>" },
+  down: { box: '14 9', path: "<path d='M2 2l5 5 5-5' stroke-width='2'/>" },
+  up: { box: '14 9', path: "<path d='M2 7l5-5 5 5' stroke-width='2'/>" },
+  forward: { box: '9 14', path: "<path d='M2 2l5 5-5 5' stroke-width='2'/>" },
+  back: { box: '9 14', path: "<path d='M7 2L2 7l5 5' stroke-width='2'/>" },
+  magnifier: { box: '16 16', path: "<circle cx='6.5' cy='6.5' r='4.5' stroke-width='2'/><path d='M10 10l4.5 4.5' stroke-width='2.4'/>" },
+  calendar: { box: '16 16', path: "<path d='M2 3.5h12V14H2zM2 7h12M5 1.5v2M11 1.5v2' stroke-width='1.7'/>" },
+  restart: { box: '16 16', path: "<path d='M2.8 8.5a5.2 5.2 0 1 0 1.7-3.9L2.8 6.2M2.6 2.4v4h4' stroke-width='2'/>" },
+  grid: { box: '11 11', path: "<path fill='black' stroke='none' d='M0 0h3v3H0zM4 0h3v3H4zM8 0h3v3H8zM0 4h3v3H0zM4 4h3v3H4zM8 4h3v3H8zM0 8h3v3H0zM4 8h3v3H4zM8 8h3v3H8z'/>" },
+  list: { box: '11 11', path: "<path d='M1 1h9M1 4h9M1 7h9M1 10h9' stroke-width='1.6'/>" },
+  cart: { box: '38 26', path: "<path d='M2 2h6l7 15h15l5-11' stroke-width='3'/><circle cx='17' cy='23' r='2.4' fill='black' stroke='none'/><circle cx='28' cy='23' r='2.4' fill='black' stroke='none'/>" },
+  heart: { box: '24 24', path: "<path d='M12 20.5C5.5 15.5 3 12.5 3 8.8A4.7 4.7 0 0 1 12 7a4.7 4.7 0 0 1 9 1.8c0 3.7-2.5 6.7-9 11.7z' stroke-width='2'/>" },
+  heartFull: { box: '24 24', path: "<path fill='black' d='M12 20.5C5.5 15.5 3 12.5 3 8.8A4.7 4.7 0 0 1 12 7a4.7 4.7 0 0 1 9 1.8c0 3.7-2.5 6.7-9 11.7z' stroke-width='2'/>" },
+  stars: {
+    box: '80 16',
+    path: [0, 16, 32, 48, 64]
+      .map((x) => `<path transform='translate(${x})' fill='black' stroke='none' d='M8 .8l2.2 4.7 5.100.6-3.8 3.5 1 5.100L8 12.2l-4.5 2.5 1-5.100L.7 6.100l5.100-.6z'/>`)
+      .join(''),
+  },
+});
+
+// Chevrons in roomy square boxes are drawn with space around them, as in the sprite
+const ROOMY = '88% auto';
+
+const MONO_ICONS = Object.freeze([
+  { glyph: 'plus', names: ['small-add', 'small-add-disabled', 'base-add', 'base-add-disabled'] },
+  { glyph: 'minus', names: ['small-remove', 'small-remove-disabled', 'base-remove', 'base-remove-disabled'] },
+  { glyph: 'bin', names: ['small-trash', 'small-trash-disabled', 'base-trash', 'base-trash-disabled'] },
+  { glyph: 'cross', names: ['close', 'close-filter', 'remove'] },
+  { glyph: 'down', names: ['dropdown', 'section-expand'] },
+  { glyph: 'down', names: ['chevron-down', 'popover', 'stepper-chevron'], size: ROOMY },
+  { glyph: 'up', names: ['arrow-up', 'section-collapse'] },
+  { glyph: 'up', names: ['chevron-up'], size: ROOMY },
+  { glyph: 'forward', names: ['next', 'arrow', 'supplemental'], rtlGlyph: 'back' },
+  { glyph: 'back', names: ['previous'], rtlGlyph: 'forward' },
+  { glyph: 'magnifier', names: ['search'], size: 'min(100%, 15px) auto' },
+  { glyph: 'calendar', names: ['calendar'] },
+  { glyph: 'restart', names: ['restart'] },
+  { glyph: 'grid', names: ['gridview'] },
+  { glyph: 'list', names: ['listview'] },
+  { glyph: 'cart', names: ['nav-cart'] },
+  { glyph: 'heart', names: ['heart-off'] },
+  { glyph: 'heartFull', names: ['heart-on'] },
+]);
+
+// Product photos keep a light frame on dark themes, where the page's text color would vanish
+const LIGHT_FRAMES = [
+  '.s-product-image-container',
+  '.s-image-square-aspect',
+  '.s-image-fixed-height',
+  '#imgTagWrapperId',
+  '#main-image-container .imgTagWrapper',
+  '[class*="_asin-container_"]',
+  '.aok-dm-img-container-bg',
+].join(', ');
+
+const MONO_ICON_CLASSES = new Set(MONO_ICONS.flatMap(({ names }) => names.map((name) => `a-icon-${name}`)));
+
+function isRedrawnIcon(classNames) {
+  // `a-icon-inverse` selects artwork that is already white
+  return !classNames.includes('a-icon-inverse') && classNames.some((name) => MONO_ICON_CLASSES.has(name));
+}
+
+function maskCss(glyph, size = 'contain') {
+  const { box, path } = GLYPHS[glyph];
+  const svg = `<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 ${box}' fill='none' stroke='black' stroke-linecap='round' stroke-linejoin='round'>${path}</svg>`;
+  const mask = `url("data:image/svg+xml,${encodeURIComponent(svg)}") center / ${size} no-repeat`;
+  return `-webkit-mask: ${mask} !important;
+  mask: ${mask} !important;`;
+}
+
+/** Redraws each icon as a mask filled with the surrounding text color, which is already kept legible. */
+function buildMonoIconCss(root) {
+  const select = (names, scope = root) => names.map((name) => `${scope} .a-icon.a-icon-${name}:not(.a-icon-inverse)`).join(',\n');
+  const rules = MONO_ICONS.flatMap(({ glyph, names, size, rtlGlyph }) => [
+    `${select(names)} {
+  color: inherit !important;
+  background-image: none !important;
+  background-color: currentcolor !important;
+  ${maskCss(glyph, size)}
+}`,
+    ...(rtlGlyph ? [`${select(names, `${root}[dir="rtl"]`)} {\n  ${maskCss(rtlGlyph, size)}\n}`] : []),
+  ]);
+  const disabled = Array.from(MONO_ICON_CLASSES).filter((name) => name.endsWith('-disabled')).map((name) => name.replace('a-icon-', ''));
+  const framed = select(Array.from(MONO_ICON_CLASSES, (name) => name.replace('a-icon-', '')), `${root}[data-safari-boost-product-frames="on"] :is(${LIGHT_FRAMES})`);
+  return [...rules, `${framed} {\n  color: #0f1111 !important;\n}`, `${select(disabled)} {\n  opacity: 0.45 !important;\n}`].join('\n\n');
+}
+
+const RATINGS = Object.freeze([0, 0.5, 1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5]);
+
+/** Class names of one rating in the dark gray star set, such as `a-star-brand-mini-4-5`. */
+const brandStarClasses = (rating) =>
+  ['', '-small', '-mini', '-medium'].map((size) => `.a-star-brand${size}-${String(rating).replace('.', '-')}`);
+
+/** Redraws the dark gray star set in text color. The usual orange stars read well and keep their sprite. */
+function buildBrandStarCss(root) {
+  const fills = RATINGS.map((rating) => {
+    const percent = rating * 20;
+    return `${root} .a-icon:is(${brandStarClasses(rating).join(', ')}) {
+  background-image: linear-gradient(to right, var(--sb-text) ${percent}%, var(--sb-border-strong) ${percent}%) !important;
+}`;
+  });
+  const all = `.a-icon:is(${RATINGS.flatMap(brandStarClasses).join(', ')})`;
+  return `${root} ${all} {
+  background-color: transparent !important;
+  background-position: 0 0 !important;
+  background-size: 100% 100% !important;
+  ${maskCss('stars')}
+}
+
+${root}[dir="rtl"] ${all} {
+  transform: scaleX(-1) !important;
+}
+
+${fills.join('\n\n')}`;
+}
+
 export const genericProfile = Object.freeze({
   id: 'generic',
   name: 'Generic',
@@ -43,6 +166,9 @@ export const amazonProfile = Object.freeze({
         'feed-control-left',
         'feed-control-right',
         'a-button-primary',
+        'a-meter-bar',
+        'a-icon-extender-expand',
+        'a-icon-extender-collapse',
       ];
       if (preservedClasses.some((name) => cls.contains(name))) return true;
       if (
@@ -53,6 +179,7 @@ export const amazonProfile = Object.freeze({
         return true;
       }
     }
+    if (isRedrawnIcon(classStr.split(/\s+/))) return true;
     if (
       classStr.includes('_asin-container_') ||
       classStr.includes('_asin-image-container_') ||
@@ -82,7 +209,7 @@ export const amazonProfile = Object.freeze({
   buildCss: () => {
     const root = ':root[data-safari-boost="on"][data-safari-boost-site="amazon"]';
     return `
-/* === Safari Boost: Amazon Layered Polish === */
+/* === SiteTint: Amazon Layered Polish === */
 ${root} body,
 ${root} #a-page,
 ${root} #dp,
@@ -388,6 +515,15 @@ ${root} input[type="checkbox"]:checked + .a-icon-checkbox::after {
   transform: rotate(45deg) !important;
 }
 
+/* Single-Color Icons (stepper, close, chevrons, search, calendar, hearts) */
+${buildMonoIconCss(root)}
+
+/* "See more" arrows are drawn with borders, not with the sprite */
+${root} .a-expander-container :is(.a-icon-extender-expand, .a-icon-extender-collapse) {
+  color: inherit !important;
+  border-color: currentcolor !important;
+}
+
 /* Buy Box, Prices & Semantic Status */
 ${root} #desktop_buybox,
 ${root} #buybox,
@@ -439,6 +575,8 @@ ${root} .a-icon-star-medium {
   filter: none !important;
 }
 
+${buildBrandStarCss(root)}
+
 ${root} .a-meter {
   background-color: var(--sb-bg3) !important;
   border-color: var(--sb-border-subtle) !important;
@@ -446,6 +584,16 @@ ${root} .a-meter {
 
 ${root} .a-meter .a-meter-bar {
   background-color: var(--sb-star-gold) !important;
+}
+
+${root} .a-progress-bar .a-meter .a-meter-bar {
+  background-color: var(--sb-success) !important;
+}
+
+${root} .a-meter:is(.a-disabled, .a-inactive) .a-meter-bar,
+${root} .a-histogram-row:is(.a-disabled, .a-inactive) .a-meter .a-meter-bar {
+  background-color: var(--sb-border-strong) !important;
+  box-shadow: none !important;
 }
 
 /* Primary & Secondary Action Buttons */

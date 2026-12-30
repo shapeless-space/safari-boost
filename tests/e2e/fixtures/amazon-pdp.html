@@ -15,6 +15,15 @@
       #customerReviews { margin: 20px; padding: 16px; background: #f7f8f8; border: 1px solid #e3e6e6; }
       .a-meter { width: 180px; height: 14px; background: #f0f2f2; border: 1px solid #d5d9d9; }
       .a-meter .a-meter-bar { width: 78%; height: 100%; background: #ffa41c; }
+      /* Quantity stepper, as shipped by AmazonUI: near-black glyphs in an image sprite */
+      [data-a-component=stepper] { display: flex; align-items: center; width: 104px; height: 32px; box-sizing: border-box; margin: 12px 0 0; padding: 0; background-color: #fff; border: 3px solid #ffd814; border-radius: 100px; overflow: hidden; }
+      [data-a-component=stepper][data-a-type=atd] { background-color: #0064f9; border-color: #0064f9; color: #fff; }
+      [data-a-component=stepper] button { display: flex; align-items: center; justify-content: center; width: 32px; height: 100%; padding: 0; border-style: none; background-color: transparent; }
+      [data-a-component=stepper] [data-a-selector=value] { flex: 1; text-align: center; font-weight: 700; }
+      .a-icon { display: inline-block; width: 16px; height: 16px; background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'><path d='M8 2v12M2 8h12' stroke='%230f1111' stroke-width='2'/></svg>"); background-repeat: no-repeat; }
+      .a-expander-container .a-icon-extender-expand { background-image: none; border: solid #0f1111; border-width: 0 2px 2px 0; width: 7px; height: 7px; }
+      .a-icon-star { width: 80px; height: 18px; }
+      .a-progress-bar .a-meter .a-meter-bar { background: #0b7b3c; }
     </style>
   </head>
   <body>
@@ -32,13 +41,34 @@
         <div id="availability"><span class="a-color-success">In Stock</span></div>
         <div id="contextualIngressPtLabel_deliveryShortLine">Deliver to United Kingdom</div>
         <button id="add-to-cart-button" type="button">Add to Cart</button>
+        <fieldset data-a-component="stepper" data-a-type="atc" data-a-size="base">
+          <button type="button" data-a-selector="decrement" aria-label="Decrease quantity"><span class="a-icon a-icon-small-remove"></span></button>
+          <div data-a-selector="value">2</div>
+          <button type="button" data-a-selector="increment" aria-label="Increase quantity"><span class="a-icon a-icon-small-add"></span></button>
+        </fieldset>
+        <fieldset data-a-component="stepper" data-a-type="atd" data-a-size="base">
+          <button type="button" data-a-selector="decrement" aria-label="Decrease quantity"><span class="a-icon a-icon-small-trash"></span></button>
+          <div data-a-selector="value">2</div>
+          <button type="button" data-a-selector="increment" aria-label="Increase quantity"><span class="a-icon a-icon-small-add-disabled"></span></button>
+        </fieldset>
       </aside>
     </div>
     <section id="customerReviews">
       <h2>Customer Reviews</h2>
       <div id="histogramTable">
         <div class="a-meter"><div class="a-meter-bar"></div></div>
+        <div class="a-progress-bar"><div class="a-meter"><div class="a-meter-bar"></div></div></div>
       </div>
+      <p id="rating"><i class="a-icon a-icon-star a-star-brand-3-5"><span class="a-icon-alt" style="opacity:0">3.5 out of 5 stars</span></i></p>
+      <p id="glyphs">
+        <button type="button"><i class="a-icon a-icon-close"></i></button>
+        <button type="button"><i class="a-icon a-icon-dropdown"></i></button>
+        <a href="#next" style="color:#2162a1"><i class="a-icon a-icon-next"></i></a>
+        <i class="a-icon a-icon-heart-off"></i>
+        <i class="a-icon a-icon-calendar"></i>
+      </p>
+      <p class="a-expander-container"><a href="#more" style="color:#2162a1">See more <i class="a-icon a-icon-extender-expand"></i></a></p>
+      <p id="photo-icons"><i class="a-icon a-icon-star a-star-4-5"></i><i class="a-icon a-icon-prime"></i><i class="a-icon a-icon-heart-off a-icon-inverse"></i></p>
     </section>
   </body>
 </html>

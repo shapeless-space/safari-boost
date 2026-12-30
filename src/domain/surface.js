@@ -51,25 +51,45 @@ export function isProtectedMedia(tagName, backgroundImage) {
   return false;
 }
 
+const lightnessOf = (css) => toOklch(parseCssColor(css).value).L;
+
+// Source lightness of the grays that sites use for page, panel and raised surfaces
+const PAGE_L = 1;
+const PANEL_L = lightnessOf('#f5f5f5');
+const RAISED_L = lightnessOf('#e5e7eb');
+const DARK_PIVOT_L = 0.5;
+
+/** Continuous piecewise mapping of source lightness through `[lightness, color]` stops, lightest first. */
+function toneCurve(L, stops) {
+  const next = stops.findIndex(([stopL]) => L >= stopL);
+  if (next === 0) return stops[0][1];
+  if (next < 0) return stops[stops.length - 1][1];
+  const [fromL, from] = stops[next - 1];
+  const [toL, to] = stops[next];
+  return mixColors(from, to, (fromL - L) / (fromL - toL));
+}
+
+/**
+ * Light source surfaces invert into raised dark ones, so every step of gray stays distinct.
+ * Sources that are already dark stay dark: below the pivot the curve falls towards near-black.
+ */
+function darkNeutralTone(L, { bg0, bg1, bg2, bg3 }) {
+  const top = toOklch(bg3);
+  return toneCurve(L, [
+    [PAGE_L, bg0],
+    [PANEL_L, bg1],
+    [RAISED_L, bg2],
+    [DARK_PIVOT_L, Color.Oklch(top.L + 0.06, top.C, top.h)],
+    [0, Color.Oklch(0.12, top.C * 0.5, top.h)],
+  ]);
+}
+
 function decideDarkBackground(rgba, lch, category, theme, isInteractive) {
   const { colors } = theme;
   const isNeutralLike = category._tag === 'Neutral' || lch.C < 0.045;
 
   if (isNeutralLike) {
-    // Calibrated in OKLCH lightness: #fff=1.0, #f5f5f5=0.970, #e5e7eb=0.928, #ccc=0.845
-    if (lch.L >= 0.988) return SurfaceDecision.RemapSolid(withAlpha(colors.bg0, rgba.a));
-    if (lch.L >= 0.945) return SurfaceDecision.RemapSolid(withAlpha(colors.bg1, rgba.a));
-    if (lch.L >= 0.86) return SurfaceDecision.RemapSolid(withAlpha(colors.bg2, rgba.a));
-    if (lch.L >= 0.65) return SurfaceDecision.RemapSolid(withAlpha(colors.bg3, rgba.a));
-    if (lch.L >= 0.42) {
-      const mixed = mixColors(colors.bg2, colors.bg3, clamp((lch.L - 0.42) / 0.23, 0, 1));
-      return SurfaceDecision.RemapSolid(withAlpha(mixed, rgba.a));
-    }
-    const targetHue = toOklch(colors.bg1).h;
-    const harmonized = toRgba(
-      Color.Oklch(clamp(lch.L * 0.92 + 0.03, 0.12, 0.32), Math.min(lch.C, 0.04), lch.C < 0.015 ? targetHue : lch.h, rgba.a)
-    );
-    return SurfaceDecision.RemapSolid(harmonized);
+    return SurfaceDecision.RemapSolid(withAlpha(darkNeutralTone(lch.L, colors), rgba.a));
   }
 
   if (lch.L >= 0.78) {
@@ -100,11 +120,15 @@ function decideDarkBackground(rgba, lch, category, theme, isInteractive) {
 function decideLightBackground(rgba, lch, category, theme) {
   const { colors } = theme;
   if (category._tag === 'Neutral' || lch.C < 0.04) {
-    if (lch.L >= 0.988) return SurfaceDecision.RemapSolid(withAlpha(colors.bg0, rgba.a));
-    if (lch.L >= 0.945) return SurfaceDecision.RemapSolid(withAlpha(colors.bg1, rgba.a));
-    if (lch.L >= 0.85) return SurfaceDecision.RemapSolid(withAlpha(colors.bg2, rgba.a));
     if (lch.L < 0.35) return SurfaceDecision.Preserve();
-    return SurfaceDecision.RemapSolid(withAlpha(colors.bg3, rgba.a));
+    const tone = toneCurve(lch.L, [
+      [PAGE_L, colors.bg0],
+      [PANEL_L, colors.bg1],
+      [RAISED_L, colors.bg2],
+      [0.65, colors.bg3],
+      [0.35, Color.Oklch(0.35, 0, 0)],
+    ]);
+    return SurfaceDecision.RemapSolid(withAlpha(tone, rgba.a));
   }
   if (lch.L >= 0.9) {
     return SurfaceDecision.RemapSolid(withAlpha(mixColors(rgba, colors.bg1, 0.45), rgba.a));
@@ -185,6 +209,23 @@ export function decideText(cssColor, effectiveBgColor, theme, options = {}) {
       return SurfaceDecision.RemapSolid(legibleInk(target, rgba.a, bg, minContrast));
     },
   });
+}
+
+/**
+ * SVG fill or stroke. Legible paint is kept; paint lost against the backdrop is remapped like text,
+ * unless that would merge it with another paint (`artworkPaints`) of the same drawing.
+ */
+export function decideVectorPaint(cssPaint, effectiveBgColor, theme, artworkPaints = []) {
+  const parsed = parseCssColor(cssPaint);
+  if (!isOk(parsed) || parsed.value.a <= 0.01) return SurfaceDecision.Preserve();
+  const bg = effectiveBgColor || theme.colors.bg0;
+  if (contrastRatio(parsed.value, bg) >= 3) return SurfaceDecision.Preserve();
+  const decision = decideText(cssPaint, bg, theme, { isLargeText: true });
+  const merges = artworkPaints.some((paint) => {
+    const other = parseCssColor(paint);
+    return paint !== cssPaint && isOk(other) && other.value.a > 0.01 && contrastRatio(decision.color, other.value) < 1.5;
+  });
+  return merges ? SurfaceDecision.Preserve() : decision;
 }
 
 export function decideBorder(cssColor, effectiveBgColor, theme) {

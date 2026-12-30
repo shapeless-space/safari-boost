@@ -14,10 +14,14 @@ import {
   decideBorder,
   decideBoxShadow,
   decideText,
+  decideVectorPaint,
   gradientBackdrop,
   isProtectedMedia,
 } from '../domain/surface.js';
-import { STYLE_IDS, compileStylesheets } from './stylesheet.js';
+import { attributeToken, classToken } from '../domain/selector-reach.js';
+import { READING_ATTR, STATE_VAR_PREFIX, compileStateRules, statePropsOf } from '../domain/state-rules.js';
+import { changedColorRules, hasReadSheet, pageStylesVersion, readPageStyles, restingTargets } from './page-styles.js';
+import { PSEUDO_NAMES, STYLE_IDS, compileStateResetCss, compileStylesheets, pseudoVar } from './stylesheet.js';
 
 export const DomError = defineAdt('DomError', {
   DocumentUnavailable: () => ({ code: 'DOM_UNAVAILABLE', message: 'Document root is unavailable' }),
@@ -39,6 +43,12 @@ const SKIP_TAGS = new Set([
 
 const INTERACTIVE_TAGS = new Set(['BUTTON', 'INPUT', 'SELECT', 'TEXTAREA']);
 
+const VECTOR_TAGS = new Set(['PATH', 'RECT', 'CIRCLE', 'ELLIPSE', 'LINE', 'POLYGON', 'POLYLINE', 'TEXT', 'TSPAN', 'USE']);
+
+const SIDES = Object.freeze(['Top', 'Right', 'Bottom', 'Left']);
+
+const NO_BORDERS = Object.freeze([]);
+
 const TRACKED_PROPS = Object.freeze([
   'background-color',
   'color',
@@ -49,19 +59,73 @@ const TRACKED_PROPS = Object.freeze([
   'background-image',
   'box-shadow',
   'mix-blend-mode',
+  'outline-color',
+  'text-decoration-color',
+  'fill',
+  'stroke',
 ]);
 
 const TRANSITION_GUARD_CSS = '*, *::before, *::after { transition: none !important; }';
 
+// A page script that animates colors inline would otherwise trigger a repaint on every frame.
+// Past this many per window, one repaint at the end of the window picks up the latest color.
+const MAX_INLINE_REPAINTS = 30;
+const INLINE_REPAINT_WINDOW_MS = 1000;
+
+// States an element can be read in, and the event that ends each
+const PASSING_STATES = Object.freeze([
+  [':hover', 'pointerleave'],
+  [':focus-within', 'focusout'],
+  [':active', 'pointerup'],
+]);
+
+// Attributes that usually come with a color change, for sheets we cannot read
+const STATE_ATTRS = new Set(['aria-selected', 'aria-current', 'aria-expanded', 'aria-checked']);
+
+// Unreadable sheets could react to any class. Guessing is only worth it below this many elements
+const MAX_GUESSED_ELEMENTS = 300;
+
+const NO_INLINE_PROPS = Object.freeze(
+  Object.fromEntries(TRACKED_PROPS.map((prop) => [prop, Object.freeze({ value: '', priority: '' })]))
+);
+
+// Reading a pseudo-element is slow. Readable sheets say which elements have one; when a sheet is
+// unreadable, only this many elements per pass are checked blindly, in document order.
+const MAX_BLIND_PSEUDO_READS = 2000;
+
+const PAGE_STYLES_REFRESH_MS = 1000;
+
+const SHEET_TAGS = new Set(['STYLE', 'LINK']);
+
+// Attributes that switch a stylesheet on or off, such as the `media="print"` lazy-loading trick
+const SHEET_ATTRS = new Set(['media', 'disabled', 'rel', 'href', 'type']);
+
+// Matching a long selector list is slower than reading the whole page again
+const MAX_MATCHED_RULES = 200;
+
+// Pages can load many unreadable sheets in a row; each could recolor anything
+const FULL_REREAD_INTERVAL_MS = 250;
+
+// Page scripts can change rules without touching the DOM, usually in answer to a click or a key
+const INPUT_CHECK_MS = 150;
+const RESIZE_END_MS = 300;
+
+// A page that removes our stylesheets this many times without a pause between is left alone
+const MAX_ROOT_REPAIRS = 10;
+const ROOT_REPAIR_PAUSE_MS = 1000;
+
+const isInteractiveElement = (el) =>
+  INTERACTIVE_TAGS.has(String(el.tagName).toUpperCase()) || el.getAttribute('role') === 'button';
+
 function restoreProp(el, cssProp, orig) {
-  if (orig.value) {
+  if (orig && orig.value) {
     el.style.setProperty(cssProp, orig.value, orig.priority || '');
   } else {
     el.style.removeProperty(cssProp);
   }
 }
 
-function upsertStyle(doc, id, css) {
+function upsertStyle(doc, id, css, { first = false } = {}) {
   const existing = doc.getElementById(id);
   if (!css || !css.trim()) {
     if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
@@ -72,7 +136,8 @@ function upsertStyle(doc, id, css) {
     el.id = id;
     el.setAttribute('data-safari-boost-style', '1');
     const host = doc.head || doc.documentElement;
-    if (host) host.appendChild(el);
+    if (host && first && host.firstChild) host.insertBefore(el, host.firstChild);
+    else if (host) host.appendChild(el);
   }
   if (el.textContent !== css) el.textContent = css;
 }
@@ -94,45 +159,94 @@ export function createDomInterpreter({ doc, win }) {
   let activeTheme = null;
   let activeProfile = null;
   let observerHandle = null;
+  let eventHandles = [];
+  const mediaHandles = new Map();
+  const switchedRules = [];
+  const queuedStyleChecks = new Set();
+  let resizeCount = 0;
+  let isRootDamaged = false;
+  let rootRepairs = 0;
+  let rootRepairedAt = 0;
+  let activeCustomCss = '';
   const pendingNodes = new Set();
   const removedNodes = new Set();
   let frameScheduled = false;
   let internalMutation = false;
+  const restyledNodes = new Set();
+  const awaitingRest = new WeakSet();
+  let inlineRepaints = new WeakMap();
+  let pageStyles = null;
+  let sheetsChanged = false;
+  let stylesReadAt = 0;
+  let fullyReadAt = 0;
+  let isFullRereadQueued = false;
+  let hasUnsampledStates = false;
+  let stateProps = new Set();
+  let artworkPaints = new Map();
+  let blindPseudoReads = 0;
 
-  function captureSnapshot(el) {
+  function capturePseudo(el, name) {
+    const computed = win.getComputedStyle(el, `::${name}`);
+    if (!computed || !computed.content || computed.content === 'none' || computed.content === 'normal') return null;
+    const copy = {
+      hasText: computed.content !== '""',
+      backgroundColor: computed.backgroundColor || '',
+      backgroundImage: computed.backgroundImage || 'none',
+      color: computed.color || '',
+      isArrow: parseFloat(computed.width) === 0 && parseFloat(computed.height) === 0,
+    };
+    for (const side of SIDES) {
+      copy[`border${side}Color`] = computed[`border${side}Color`] || '';
+      copy[`border${side}Width`] = computed[`border${side}Width`] || '0px';
+    }
+    return copy;
+  }
+
+  // Each property read from a computed style costs time, so optional parts are only read when present
+  function readComputed(el, computed) {
+    const outlineStyle = computed.outlineStyle || 'none';
+    const hasOutline = outlineStyle !== 'none' && outlineStyle !== 'auto' && parseFloat(computed.outlineWidth) > 0;
+    const isUnderlined = (computed.textDecorationLine || 'none') !== 'none';
+    const isVector = VECTOR_TAGS.has(String(el.tagName).toUpperCase());
+    return {
+      backgroundColor: computed.backgroundColor || '',
+      color: computed.color || '',
+      borders:
+        computed.borderWidth === '0px'
+          ? NO_BORDERS
+          : SIDES.filter((side) => parseFloat(computed[`border${side}Width`]) > 0).map((side) => [
+              `border-${side.toLowerCase()}-color`,
+              computed[`border${side}Color`] || '',
+            ]),
+      backgroundImage: computed.backgroundImage || 'none',
+      boxShadow: computed.boxShadow || 'none',
+      mixBlendMode: computed.mixBlendMode || 'normal',
+      fontSize: computed.fontSize || '16px',
+      outlineColor: hasOutline ? computed.outlineColor || '' : null,
+      textDecorationColor: isUnderlined ? computed.textDecorationColor || '' : null,
+      fill: isVector ? computed.fill || 'none' : null,
+      stroke: isVector ? computed.stroke || 'none' : null,
+    };
+  }
+
+  function captureSnapshot(el, readPseudo) {
     const existing = snapshots.get(el);
     if (existing) return existing;
 
     const computed = win.getComputedStyle(el) || {};
     const hadStyleAttr = el.hasAttribute('style');
-    const inlineProps = {};
-    for (const cssProp of TRACKED_PROPS) {
-      inlineProps[cssProp] = {
-        value: el.style.getPropertyValue(cssProp),
-        priority: el.style.getPropertyPriority(cssProp),
-      };
-    }
+    const inlineProps = hadStyleAttr
+      ? Object.fromEntries(
+          TRACKED_PROPS.map((prop) => [prop, { value: el.style.getPropertyValue(prop), priority: el.style.getPropertyPriority(prop) }])
+        )
+      : NO_INLINE_PROPS;
 
     const record = {
       hadStyleAttr,
       inlineProps,
       applied: new Map(),
-      computed: {
-        backgroundColor: computed.backgroundColor || '',
-        color: computed.color || '',
-        borderTopColor: computed.borderTopColor || '',
-        borderRightColor: computed.borderRightColor || '',
-        borderBottomColor: computed.borderBottomColor || '',
-        borderLeftColor: computed.borderLeftColor || '',
-        borderTopWidth: computed.borderTopWidth || '0px',
-        borderRightWidth: computed.borderRightWidth || '0px',
-        borderBottomWidth: computed.borderBottomWidth || '0px',
-        borderLeftWidth: computed.borderLeftWidth || '0px',
-        backgroundImage: computed.backgroundImage || 'none',
-        boxShadow: computed.boxShadow || 'none',
-        mixBlendMode: computed.mixBlendMode || 'normal',
-        fontSize: computed.fontSize || '16px',
-      },
+      computed: readComputed(el, computed),
+      pseudo: readPseudo ? Object.fromEntries(PSEUDO_NAMES.map((name) => [name, capturePseudo(el, name)])) : null,
       effectiveBgColor: null,
     };
     snapshots.set(el, record);
@@ -155,8 +269,11 @@ export function createDomInterpreter({ doc, win }) {
   // Reads the whole subtree before any write, so children never observe a painted parent
   // and the browser recalculates style once instead of once per element.
   function captureSubtree(root) {
+    const selector = pageStyles.pseudoHostSelector;
+    const hosts = new Set(selector ? root.querySelectorAll(selector) : []);
+    if (selector && root.matches(selector)) hosts.add(root);
     walkElements(root, (el) => {
-      if (isPaintable(el)) captureSnapshot(el);
+      if (isPaintable(el)) captureSnapshot(el, hosts.has(el) || (pageStyles.opaque && blindPseudoReads-- > 0));
     });
   }
 
@@ -178,23 +295,36 @@ export function createDomInterpreter({ doc, win }) {
     rec.applied.set(cssProp, el.style.getPropertyValue(cssProp));
   }
 
+  function decisionCss(decision) {
+    return match(decision, {
+      Preserve: () => null,
+      Transparent: () => null,
+      RemapSolid: ({ css }) => css,
+      RemapGradient: ({ css }) => css,
+      RemapShadow: ({ css }) => css,
+      RemapBlendMode: ({ value }) => value,
+    });
+  }
+
+  // The page's own inline style outranks its state rules, so only stylesheet colors react to state
+  function withState(rec, cssProp, css) {
+    const reacts = css !== null && stateProps.has(cssProp) && !(rec.inlineProps[cssProp] && rec.inlineProps[cssProp].value);
+    return reacts ? `var(${STATE_VAR_PREFIX}${cssProp}, ${css})` : css;
+  }
+
   function interpretDecision(el, rec, cssProp, decision) {
-    applyPaint(
-      el,
-      rec,
-      cssProp,
-      match(decision, {
-        Preserve: () => null,
-        Transparent: () => null,
-        RemapSolid: ({ css }) => css,
-        RemapGradient: ({ css }) => css,
-        RemapShadow: ({ css }) => css,
-        RemapBlendMode: ({ value }) => value,
-      })
-    );
+    applyPaint(el, rec, cssProp, withState(rec, cssProp, decisionCss(decision)));
   }
 
   function syncMapped(el, rec) {
+    for (const name of PSEUDO_NAMES) {
+      const prefix = pseudoVar(name, '');
+      const props = Array.from(rec.applied.keys()).filter((key) => key.startsWith(prefix));
+      if (props.length > 0) el.setAttribute(`data-sb-${name}`, props.map((key) => key.slice(prefix.length)).join(' '));
+      else if (el.hasAttribute(`data-sb-${name}`)) el.removeAttribute(`data-sb-${name}`);
+    }
+    if (rec.inheritsColor && rec.applied.has('color') && stateProps.has('color')) el.setAttribute('data-sb-inherits', '');
+    else if (el.hasAttribute('data-sb-inherits')) el.removeAttribute('data-sb-inherits');
     if (rec.applied.size > 0) {
       mappedElements.add(el);
       el.setAttribute('data-sb-mapped', '1');
@@ -202,13 +332,14 @@ export function createDomInterpreter({ doc, win }) {
     }
     mappedElements.delete(el);
     el.removeAttribute('data-sb-mapped');
-    if (!rec.hadStyleAttr && !el.style.cssText) el.removeAttribute('style');
+    // `getAttribute` also makes Chrome write out the emptied attribute; until then it cannot be removed
+    if (!rec.hadStyleAttr && !el.getAttribute('style')) el.removeAttribute('style');
   }
 
   function releaseElement(el) {
     const rec = snapshots.get(el);
     if (!rec) return;
-    for (const cssProp of TRACKED_PROPS) clearPaint(el, rec, cssProp);
+    for (const cssProp of Array.from(rec.applied.keys())) clearPaint(el, rec, cssProp);
     if (mappedElements.has(el)) syncMapped(el, rec);
     snapshots.delete(el);
   }
@@ -228,10 +359,64 @@ export function createDomInterpreter({ doc, win }) {
     return activeTheme ? activeTheme.colors.bg0 : null;
   }
 
+  /** Every fill and stroke used in the drawing `el` belongs to. */
+  function paintsOfArtwork(el) {
+    const root = el.ownerSVGElement || el;
+    if (!artworkPaints.has(root)) {
+      const paints = new Set();
+      walkElements(root, (node) => {
+        const rec = snapshots.get(node);
+        if (rec && VECTOR_TAGS.has(String(node.tagName).toUpperCase())) paints.add(rec.computed.fill).add(rec.computed.stroke);
+      });
+      artworkPaints.set(root, Array.from(paints));
+    }
+    return artworkPaints.get(root);
+  }
+
+  function interpretVector(el, rec, bgColor) {
+    for (const prop of ['fill', 'stroke']) {
+      const paint = rec.computed[prop];
+      const decision = decideVectorPaint(paint, bgColor, activeTheme, paintsOfArtwork(el));
+      // Paint that matches the text color follows it, including on hover
+      if (decision._tag === 'RemapSolid' && paint === rec.computed.color) applyPaint(el, rec, prop, 'currentcolor');
+      else interpretDecision(el, rec, prop, decision);
+    }
+  }
+
+  function interpretPseudo(el, rec, name, hostBgColor) {
+    const orig = rec.pseudo && rec.pseudo[name];
+    if (!orig) return;
+    const paint = (prop, decision) => applyPaint(el, rec, pseudoVar(name, prop), decisionCss(decision));
+    const isPhoto = isProtectedMedia('', orig.backgroundImage);
+
+    const bgDecision = decideBackground(orig.backgroundColor, activeTheme);
+    if (!isPhoto) paint('background-color', bgDecision);
+    const parsedBg = parseCssColor(orig.backgroundColor);
+    const pageBg = isOk(parsedBg) && parsedBg.value.a > 0.01 ? parsedBg.value : null;
+    const ownBg = !isPhoto && bgDecision._tag === 'RemapSolid' ? bgDecision.color : pageBg;
+    const solidBg = ownBg ? compositeOver(ownBg, hostBgColor) : hostBgColor;
+    const gradDecision = decideBackgroundImage(orig.backgroundImage, activeTheme);
+    paint('background-image', gradDecision);
+    const bgColor = gradientBackdrop(decisionCss(gradDecision) || orig.backgroundImage, solidBg);
+
+    // Same color as the host over the host's background: already inherits the host's painted color
+    const inherits = orig.color === rec.computed.color && bgColor === hostBgColor;
+    if (orig.hasText && !inherits) paint('color', decideText(orig.color, bgColor, activeTheme));
+    for (const side of SIDES) {
+      if (!(parseFloat(orig[`border${side}Width`]) > 0)) continue;
+      const color = orig[`border${side}Color`];
+      // A zero-size box is a CSS arrow: its border is the tip of the surface it points from
+      paint(
+        `border-${side.toLowerCase()}-color`,
+        orig.isArrow ? decideBackground(color, activeTheme) : decideBorder(color, bgColor, activeTheme)
+      );
+    }
+  }
+
   function interpretElement(el, parentBgColor) {
     if (!activeTheme || !isPaintable(el)) return parentBgColor;
     const tag = String(el.tagName).toUpperCase();
-    const rec = captureSnapshot(el);
+    const rec = captureSnapshot(el, false);
     const orig = rec.computed;
 
     if (activeProfile && activeProfile.shouldPreserve(el)) {
@@ -248,7 +433,7 @@ export function createDomInterpreter({ doc, win }) {
       return parentBgColor;
     }
 
-    const isInteractive = INTERACTIVE_TAGS.has(tag) || el.getAttribute('role') === 'button';
+    const isInteractive = isInteractiveElement(el);
     const isLink = tag === 'A';
     const isLargeText = (parseFloat(orig.fontSize) || 16) >= 24;
 
@@ -274,23 +459,28 @@ export function createDomInterpreter({ doc, win }) {
     const effectiveBgColor = gradientBackdrop(paintedImage, solidBg);
 
     // 3. Text (WCAG AA contrast-verified against effectiveBgColor)
+    const parentRec = el.parentElement && snapshots.get(el.parentElement);
+    rec.inheritsColor = Boolean(parentRec) && parentRec.computed.color === orig.color && !rec.inlineProps.color.value;
     interpretDecision(el, rec, 'color', decideText(orig.color, effectiveBgColor, activeTheme, { isLink, isLargeText }));
 
     // 4. Visible borders
-    const sides = [
-      ['border-top-color', orig.borderTopColor, orig.borderTopWidth],
-      ['border-right-color', orig.borderRightColor, orig.borderRightWidth],
-      ['border-bottom-color', orig.borderBottomColor, orig.borderBottomWidth],
-      ['border-left-color', orig.borderLeftColor, orig.borderLeftWidth],
-    ];
-    for (const [cssProp, color, width] of sides) {
-      if (parseFloat(width) > 0) {
-        interpretDecision(el, rec, cssProp, decideBorder(color, effectiveBgColor, activeTheme));
-      }
+    for (const [cssProp, color] of orig.borders) {
+      interpretDecision(el, rec, cssProp, decideBorder(color, effectiveBgColor, activeTheme));
     }
 
-    // 5. Box shadow
+    // 5. Box shadow, outline, underline
     interpretDecision(el, rec, 'box-shadow', decideBoxShadow(orig.boxShadow, activeTheme));
+    if (orig.outlineColor !== null) {
+      interpretDecision(el, rec, 'outline-color', decideBorder(orig.outlineColor, parentBgColor, activeTheme));
+    }
+    if (orig.textDecorationColor !== null) {
+      if (orig.textDecorationColor === orig.color) applyPaint(el, rec, 'text-decoration-color', 'currentcolor');
+      else interpretDecision(el, rec, 'text-decoration-color', decideText(orig.textDecorationColor, effectiveBgColor, activeTheme));
+    }
+
+    // 6. SVG shapes and generated content
+    if (VECTOR_TAGS.has(tag)) interpretVector(el, rec, effectiveBgColor);
+    for (const name of PSEUDO_NAMES) interpretPseudo(el, rec, name, effectiveBgColor);
 
     syncMapped(el, rec);
     rec.effectiveBgColor = effectiveBgColor;
@@ -306,56 +496,373 @@ export function createDomInterpreter({ doc, win }) {
     }
   }
 
+  function withGuard(css, work) {
+    const guard = doc.createElement('style');
+    guard.setAttribute('data-safari-boost-style', '1');
+    guard.textContent = css;
+    (doc.head || doc.documentElement).appendChild(guard);
+    try {
+      return work();
+    } finally {
+      guard.parentNode.removeChild(guard);
+    }
+  }
+
+  /** Turns off our state colors and color transitions inside `roots` only, so the rest is not restyled. */
+  function whileReading(roots, work) {
+    roots.forEach((root) => root.setAttribute(READING_ATTR, ''));
+    try {
+      return work();
+    } finally {
+      roots.forEach((root) => root.removeAttribute(READING_ATTR));
+    }
+  }
+
+  const pageStylesAreStale = () => sheetsChanged || pageStylesVersion(doc) !== pageStyles.version;
+
+  function refreshPageStyles() {
+    sheetsChanged = false;
+    stylesReadAt = Date.now();
+    pageStyles = readPageStyles(doc);
+    stateProps = statePropsOf(pageStyles.rules);
+    watchMedia();
+  }
+
+  /** Follows the conditions of the page's color rules, such as breakpoints and the system appearance. */
+  function watchMedia() {
+    for (const [media, handle] of mediaHandles) {
+      if (pageStyles.rulesByMedia.has(media)) continue;
+      handle.disconnect();
+      mediaHandles.delete(media);
+    }
+    for (const media of pageStyles.rulesByMedia.keys()) {
+      if (mediaHandles.has(media)) continue;
+      mediaHandles.set(media, win.observeMedia(media, () => switchRules((pageStyles && pageStyles.rulesByMedia.get(media)) || [])));
+    }
+  }
+
+  function switchRules(rules) {
+    if (!activeTheme || rules.length === 0) return;
+    for (const rule of rules) switchedRules.push(rule);
+    scheduleFlush();
+  }
+
+  /** Looks for rules changed by script once `ms` have passed, at most one look per delay at a time. */
+  function queueStyleCheck(ms) {
+    if (queuedStyleChecks.has(ms)) return;
+    queuedStyleChecks.add(ms);
+    win.delay(() => {
+      queuedStyleChecks.delete(ms);
+      if (!activeTheme || !pageStyles || !doc.body || !pageStylesAreStale()) return;
+      if (Date.now() - stylesReadAt < PAGE_STYLES_REFRESH_MS && ms < PAGE_STYLES_REFRESH_MS) queueStyleCheck(PAGE_STYLES_REFRESH_MS);
+      else noteSheetChange();
+    }, ms);
+  }
+
+  /** Re-reads the page's rules and returns those that differ from the last reading. */
+  function rereadPageStyles() {
+    const before = pageStyles;
+    refreshPageStyles();
+    return changedColorRules(before, pageStyles);
+  }
+
+  /** The painted elements whose page colors a change to these rules can alter. */
+  function elementsRecoloredBy(changed) {
+    if (changed.length === 0 || !doc.body) return [];
+    if (changed.includes(null) || changed.length > MAX_MATCHED_RULES) return [doc.body];
+    const matching = (rules) => rules.flatMap(({ selector }) => restingTargets(selector)).join(', ');
+    const all = matching(changed);
+    if (!all) return [];
+    // The root and body are not painted, but text color and variables set on them reach everything
+    const inherited = matching(changed.filter(({ isInherited }) => isInherited));
+    const isOnRoot = inherited && [doc.documentElement, doc.body].some((el) => el.matches(`:is(${inherited})`));
+    return isOnRoot ? [doc.body] : Array.from(doc.body.querySelectorAll(`:is(${all})`)).filter(isPaintable);
+  }
+
+  /** Lets one re-read of the whole page through per interval, and queues one for the rest. */
+  function limitFullRereads(nodes) {
+    if (!nodes.includes(doc.body)) return nodes;
+    const wait = FULL_REREAD_INTERVAL_MS - (Date.now() - fullyReadAt);
+    if (wait <= 0) return nodes;
+    if (!isFullRereadQueued) {
+      isFullRereadQueued = true;
+      win.delay(() => {
+        isFullRereadQueued = false;
+        if (doc.body) queue(restyledNodes, doc.body);
+      }, wait);
+    }
+    return [];
+  }
+
+  function sampleResting(selector) {
+    const found = tryCatchResult(() => doc.querySelector(selector), () => null);
+    const el = isOk(found) ? found.value : null;
+    const rec = el && snapshots.get(el);
+    if (!rec || !rec.effectiveBgColor) {
+      hasUnsampledStates = true;
+      return null;
+    }
+    const painted = /^var\([^,]+,\s*(.+)\)$/.exec(rec.applied.get('color') || '');
+    const ink = parseCssColor(painted ? painted[1] : rec.computed.color);
+    return {
+      isInteractive: isInteractiveElement(el),
+      backdrop: rec.effectiveBgColor,
+      color: rec.computed.color,
+      ink: isOk(ink) ? ink.value : null,
+    };
+  }
+
+  /** Runs after painting, because state colors are checked against the painted resting elements. */
+  function refreshStateSheets() {
+    hasUnsampledStates = false;
+    const rootStyle = win.getComputedStyle(doc.documentElement);
+    const lookup = (name) => (rootStyle && rootStyle.getPropertyValue ? rootStyle.getPropertyValue(name) : '');
+    const { css } = compileStateRules(pageStyles.rules, activeTheme, lookup, sampleResting);
+    upsertStyle(doc, STYLE_IDS.stateReset, css ? compileStateResetCss(stateProps) : '', { first: true });
+    upsertStyle(doc, STYLE_IDS.state, css);
+  }
+
+  // An element read in a passing state was read in that state's colors; read it again once it ends
+  function rereadAtRest(el) {
+    if (awaitingRest.has(el) || !el.matches) return;
+    const endings = PASSING_STATES.filter(([state]) => el.matches(state)).map(([, event]) => event);
+    if (endings.length === 0) return;
+    awaitingRest.add(el);
+    const onRest = () => {
+      endings.forEach((event) => el.removeEventListener(event, onRest));
+      awaitingRest.delete(el);
+      queue(restyledNodes, el);
+    };
+    endings.forEach((event) => el.addEventListener(event, onRest));
+  }
+
+  /** After reading the whole page, only small elements in a passing state are worth reading again. */
+  function rereadPageAtRest() {
+    for (const el of doc.body.querySelectorAll(PASSING_STATES.map(([state]) => state).join(', '))) {
+      if (isPaintable(el) && el.getElementsByTagName('*').length < MAX_GUESSED_ELEMENTS) rereadAtRest(el);
+    }
+  }
+
+  function queue(set, node) {
+    if (!activeTheme) return;
+    set.add(node);
+    scheduleFlush();
+  }
+
+  function scheduleFlush() {
+    if (frameScheduled) return;
+    frameScheduled = true;
+    win.scheduleFrame(flushPending);
+  }
+
+  const outermost = (nodes) => {
+    const set = new Set(nodes);
+    return nodes.filter((node) => {
+      for (let up = node.parentElement; up; up = up.parentElement) if (set.has(up)) return false;
+      return true;
+    });
+  };
+
   function flushPending() {
+    if (observerHandle && observerHandle.takeRecords) handleMutations(observerHandle.takeRecords());
     frameScheduled = false;
-    const batch = Array.from(pendingNodes);
+    const added = Array.from(pendingNodes);
     const removed = Array.from(removedNodes);
+    const recolored = Array.from(restyledNodes);
     pendingNodes.clear();
     removedNodes.clear();
+    restyledNodes.clear();
     if (!activeTheme) return;
     internalMutation = true;
+    artworkPaints = new Map();
+    blindPseudoReads = MAX_BLIND_PSEUDO_READS;
     try {
       // Nodes that left the page (not merely moved) must not stay referenced by mappedElements
       for (const node of removed) {
         if (!node.isConnected) walkElements(node, releaseElement);
       }
-      const connected = batch.filter((node) => node.isConnected);
-      connected.forEach(captureSubtree);
-      for (const node of connected) interpretSubtree(node, inheritedBgColor(node));
+      // Rules inserted by script can arrive in a stream, so those alone are re-read at a limited rate
+      const mayReread = Date.now() - stylesReadAt > PAGE_STYLES_REFRESH_MS;
+      const rereadStyles = sheetsChanged || (mayReread && pageStylesAreStale());
+      if (isRootDamaged && Date.now() - rootRepairedAt > ROOT_REPAIR_PAUSE_MS) rootRepairs = 0;
+      const mustRepairRoot = isRootDamaged && rootRepairs < MAX_ROOT_REPAIRS;
+      isRootDamaged = false;
+      if (mustRepairRoot) {
+        rootRepairs++;
+        rootRepairedAt = Date.now();
+        paintSheetsAndRoot(activeTheme, activeProfile, activeCustomCss);
+      }
+      const changedRules = switchedRules.splice(0);
+      if (rereadStyles) changedRules.push(...rereadPageStyles());
+      recolored.push(...limitFullRereads(elementsRecoloredBy(changedRules)));
+      const restyled = outermost(Array.from(new Set(recolored)).filter((node) => node.isConnected));
+      const isFullReread = restyled.includes(doc.body);
+      if (isFullReread) fullyReadAt = Date.now();
+      const roots = outermost([...added.filter((node) => node.isConnected), ...restyled]);
+      whileReading(roots, () => {
+        for (const node of restyled) walkElements(node, releaseElement);
+        roots.forEach(captureSubtree);
+        for (const node of roots) interpretSubtree(node, inheritedBgColor(node));
+        // Commit the painted colors before transitions come back, or they would animate from the old ones
+        if (roots.length > 0) void doc.body.offsetHeight;
+      });
+      if (isFullReread) rereadPageAtRest();
+      else restyled.forEach(rereadAtRest);
+      // Styles written by script often follow the elements they are for
+      if (roots.length > 0) queueStyleCheck(PAGE_STYLES_REFRESH_MS);
+      if (rereadStyles || mustRepairRoot || (mayReread && added.length > 0 && hasUnsampledStates)) {
+        stylesReadAt = Date.now();
+        refreshStateSheets();
+      }
+      // Our own writes are not news
+      if (observerHandle && observerHandle.takeRecords) observerHandle.takeRecords();
     } finally {
       internalMutation = false;
     }
   }
 
-  function ensureObserver() {
-    if (observerHandle || !doc.documentElement) return;
-    observerHandle = win.observeMutations(doc.documentElement, (records) => {
-      if (internalMutation || !activeTheme) return;
-      let queued = false;
-      for (const rec of records) {
-        for (const [nodes, queue] of [[rec.addedNodes, pendingNodes], [rec.removedNodes, removedNodes]]) {
-          for (const node of Array.from(nodes || [])) {
-            if (node.nodeType === 1 && node.getAttribute('data-safari-boost-style') !== '1') {
-              queue.add(node);
-              queued = true;
-            }
-          }
+  function pageRewroteInlineStyle(el) {
+    const rec = snapshots.get(el);
+    if (!rec) return false;
+    const rewritten = TRACKED_PROPS.some((prop) => {
+      const expected = rec.applied.has(prop) ? rec.applied.get(prop) : rec.inlineProps[prop].value;
+      return el.style.getPropertyValue(prop) !== expected;
+    });
+    if (!rewritten) return false;
+    const now = Date.now();
+    const last = inlineRepaints.get(el);
+    const burst = last && now - last.since < INLINE_REPAINT_WINDOW_MS ? last : { since: now, count: 0, trailing: false };
+    inlineRepaints.set(el, burst);
+    burst.count++;
+    if (burst.count <= MAX_INLINE_REPAINTS) return true;
+    if (!burst.trailing) {
+      burst.trailing = true;
+      win.delay(() => queue(restyledNodes, el), INLINE_REPAINT_WINDOW_MS - (now - burst.since));
+    }
+    return false;
+  }
+
+  /** The elements whose page colors can differ now that `el` gained or lost these classes or attributes. */
+  function reachedBy(el, tokens) {
+    const scope = el === doc.documentElement ? doc.body : el;
+    const reached = [];
+    for (const reach of tokens.map((token) => pageStyles.reachByToken.get(token)).filter(Boolean)) {
+      const within = reach.within ? `:is(${Array.from(reach.within).join(', ')})` : '';
+      if (isPaintable(el)) {
+        if (reach.self) reached.push(el);
+      } else if (reach.setsVars && (reach.self || (within && scope.matches(within)))) {
+        // The root and body are not painted here, but variables set on them can recolor anything
+        return [scope];
+      }
+      // Painting an element covers everything below it
+      if (within && !reached.includes(el)) reached.push(...scope.querySelectorAll(within));
+      if (reach.beside && el.parentElement) {
+        reached.push(...el.parentElement.querySelectorAll(`:is(${Array.from(reach.beside).join(', ')})`));
+      }
+    }
+    return reached.filter((node) => isPaintable(node));
+  }
+
+  /** Rules we have not read could react to this change; `html` and `body` change too often to guess there. */
+  function guessReached(el) {
+    if (!isPaintable(el)) return [];
+    if (pageStyles.opaque) return el.getElementsByTagName('*').length < MAX_GUESSED_ELEMENTS ? [el] : [];
+    return pageStylesAreStale() ? [el] : [];
+  }
+
+  function reachedByClassChange(el, oldValue) {
+    const names = (value) => new Set(String(value || '').split(/\s+/).filter(Boolean));
+    const before = names(oldValue);
+    const after = names(el.getAttribute('class'));
+    const changed = [...before].filter((name) => !after.has(name)).concat([...after].filter((name) => !before.has(name)));
+    if (changed.length === 0) return [];
+    const reached = reachedBy(el, changed.map(classToken));
+    return reached.includes(el) ? reached : reached.concat(guessReached(el));
+  }
+
+  function reachedByAttributeChange({ target, attributeName, oldValue }) {
+    if (!pageStyles || attributeName.startsWith('data-sb-') || attributeName.startsWith('data-safari-boost')) return [];
+    if (attributeName === 'style') return pageRewroteInlineStyle(target) ? [target] : [];
+    if (attributeName === 'class') return reachedByClassChange(target, oldValue);
+    if (target.getAttribute(attributeName) === oldValue) return [];
+    const reached = reachedBy(target, [attributeToken(attributeName)]);
+    return reached.length === 0 && STATE_ATTRS.has(attributeName) ? guessReached(target) : reached;
+  }
+
+  const isPageSheet = (node) =>
+    SHEET_TAGS.has(String(node.tagName || '').toUpperCase()) && node.getAttribute('data-safari-boost-style') !== '1';
+
+  function noteRootDamage() {
+    isRootDamaged = true;
+    scheduleFlush();
+  }
+
+  function noteSheetChange() {
+    if (!activeTheme || !doc.body) return;
+    sheetsChanged = true;
+    scheduleFlush();
+  }
+
+  function handleMutations(records) {
+    if (internalMutation || !activeTheme) return;
+    for (const rec of records) {
+      if (isPageSheet(rec.target) && (rec.type !== 'attributes' || SHEET_ATTRS.has(rec.attributeName))) noteSheetChange();
+      if (rec.type === 'attributes') {
+        if (rec.target === doc.documentElement && rec.attributeName.startsWith('data-safari-boost')) noteRootDamage();
+        if (doc.body && rec.target.isConnected) {
+          for (const node of reachedByAttributeChange(rec)) queue(restyledNodes, node);
+        }
+        continue;
+      }
+      for (const [nodes, set] of [[rec.addedNodes, pendingNodes], [rec.removedNodes, removedNodes]]) {
+        for (const node of Array.from(nodes || [])) {
+          if (node.nodeType !== 1) continue;
+          const isOwnSheet = node.getAttribute('data-safari-boost-style') === '1';
+          if (set === removedNodes && (isOwnSheet || String(node.tagName).toUpperCase() === 'HEAD')) noteRootDamage();
+          if (isOwnSheet) continue;
+          // A link without its sheet yet changes nothing; its load is reported separately
+          if (isPageSheet(node) && (set === removedNodes || node.sheet)) noteSheetChange();
+          queue(set, node);
         }
       }
-      if (queued && !frameScheduled) {
-        frameScheduled = true;
-        win.scheduleFrame(flushPending);
-      }
-    });
+    }
+  }
+
+  function ensureObserver() {
+    if (observerHandle || !doc.documentElement) return;
+    observerHandle = win.observeMutations(doc.documentElement, handleMutations);
+    // A linked sheet takes effect when it finishes loading, long after its element was added
+    const onLoad = (node) => {
+      if (!node || node.nodeType !== 1 || !isPageSheet(node)) return;
+      if (sheetsChanged || !pageStyles || !hasReadSheet(pageStyles, node.sheet)) noteSheetChange();
+    };
+    const onResize = () => {
+      const count = ++resizeCount;
+      win.delay(() => {
+        if (count === resizeCount && pageStyles) switchRules(pageStyles.opaque ? [null] : pageStyles.containerRules);
+      }, RESIZE_END_MS);
+    };
+    eventHandles = [
+      win.observeEvents(['load'], onLoad),
+      win.observeEvents(['resize'], onResize),
+      win.observeEvents(['pointerup', 'keyup'], () => queueStyleCheck(INPUT_CHECK_MS)),
+    ];
   }
 
   function stopObserver() {
     if (observerHandle) {
       observerHandle.disconnect();
       observerHandle = null;
+      eventHandles.forEach((handle) => handle.disconnect());
+      eventHandles = [];
     }
+    mediaHandles.forEach((handle) => handle.disconnect());
+    mediaHandles.clear();
+    switchedRules.length = 0;
+    isRootDamaged = false;
     pendingNodes.clear();
     removedNodes.clear();
+    restyledNodes.clear();
   }
 
   function paintSheetsAndRoot(theme, siteProfile, customCss) {
@@ -382,22 +889,23 @@ export function createDomInterpreter({ doc, win }) {
    * Transitions are suppressed meanwhile, since a running one would make computed colors stale.
    */
   function repaintDocument(theme, siteProfile, customCss) {
-    const guard = doc.createElement('style');
-    guard.setAttribute('data-safari-boost-style', '1');
-    guard.textContent = TRANSITION_GUARD_CSS;
-    (doc.head || doc.documentElement).appendChild(guard);
-    try {
+    activeCustomCss = customCss;
+    switchedRules.length = 0;
+    withGuard(TRANSITION_GUARD_CSS, () => {
       releaseAll();
+      artworkPaints = new Map();
+      blindPseudoReads = MAX_BLIND_PSEUDO_READS;
+      inlineRepaints = new WeakMap();
       paintSheetsAndRoot(theme, siteProfile, customCss);
-      if (doc.body) {
-        captureSubtree(doc.body);
-        interpretSubtree(doc.body, theme.colors.bg0);
-        // Commit the painted styles before transitions come back, or they would animate from the old ones
-        void doc.body.offsetHeight;
-      }
-    } finally {
-      guard.parentNode.removeChild(guard);
-    }
+      if (!doc.body) return;
+      refreshPageStyles();
+      stylesReadAt = Date.now();
+      whileReading([doc.body], () => captureSubtree(doc.body));
+      interpretSubtree(doc.body, theme.colors.bg0);
+      refreshStateSheets();
+      // Commit the painted styles before transitions come back, or they would animate from the old ones
+      void doc.body.offsetHeight;
+    });
   }
 
   function revertAll() {
@@ -415,6 +923,8 @@ export function createDomInterpreter({ doc, win }) {
       }
       activeTheme = null;
       activeProfile = null;
+      pageStyles = null;
+      stateProps = new Set();
     } finally {
       internalMutation = false;
     }
@@ -450,6 +960,7 @@ export function createDomInterpreter({ doc, win }) {
             try {
               repaintDocument(theme, siteProfile, customCss);
               ensureObserver();
+              if (observerHandle && observerHandle.takeRecords) observerHandle.takeRecords();
             } finally {
               internalMutation = false;
             }

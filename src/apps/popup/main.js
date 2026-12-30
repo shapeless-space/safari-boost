@@ -285,7 +285,7 @@ function createPopupApp() {
     const isDark = boost.polarity._tag !== 'Light';
     const swatches = swatchesForBoost(boost, isDark);
 
-    els.siteHost.textContent = state.hostname || 'Safari Boost';
+    els.siteHost.textContent = state.hostname || 'SiteTint';
     els.siteBadge.classList.toggle('hidden', !state.isAmazon);
     els.restrictedNotice.classList.toggle('hidden', !state.isRestricted);
     els.toggleEnabled.checked = Boolean(boost.enabled);
@@ -428,7 +428,7 @@ function createPopupApp() {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = 'safari-boost-config.json';
+      a.download = 'sitetint-settings.json';
       a.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     });

@@ -161,6 +161,7 @@ export async function launchHeadlessBrowser() {
         const url = params.request.url;
         const hit = routes[url];
         if (hit) {
+          if (hit.delayMs) await new Promise((resolve) => setTimeout(resolve, hit.delayMs));
           const body = Buffer.isBuffer(hit.body) ? hit.body : Buffer.from(String(hit.body), 'utf8');
           await send('Fetch.fulfillRequest', {
             requestId: params.requestId,
@@ -250,6 +251,17 @@ export async function launchHeadlessBrowser() {
       await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 });
     }
 
+    /** Moves the real pointer over an element, or to the page corner when no selector is given. */
+    async function hover(selector = null) {
+      const at = selector
+        ? await evaluate(({ sel }) => {
+            const r = document.querySelector(sel).getBoundingClientRect();
+            return { x: r.left + Math.min(4, r.width / 2), y: r.top + r.height / 2 };
+          }, { sel: selector })
+        : { x: 1, y: 1 };
+      await send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...at });
+    }
+
     async function screenshot(filePath) {
       const { data } = await send('Page.captureScreenshot', { format: 'png' });
       fs.mkdirSync(path.dirname(filePath), { recursive: true });
@@ -273,6 +285,7 @@ export async function launchHeadlessBrowser() {
       goto,
       evaluate,
       clickSelector,
+      hover,
       screenshot,
       getErrors: () => [...errors],
       close: closePage,

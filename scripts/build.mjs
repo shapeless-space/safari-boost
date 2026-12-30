@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Zero-dependency ES-module bundler for Safari Boost v2.
+ * Zero-dependency ES-module bundler for SiteTint v2.
  * Bundles `src/apps/content.js`, `src/apps/background.js`, and `src/apps/popup/main.js`
  * into MV3-compatible classic IIFEs, V8 syntax-checks each bundle, copies popup/manifest/icons
  * to `dist/extension/`, and syncs into `safari/` Xcode extension resources.
@@ -84,7 +84,7 @@ function bundleEntry(entryFile, outFile) {
   collect(entryFile);
 
   const chunks = [
-    '/* Built by Safari Boost v2 build pipeline — do not edit directly */',
+    '/* Built by SiteTint v2 build pipeline — do not edit directly */',
     '(() => {',
     '  "use strict";',
     '  const __modules = Object.create(null);',
@@ -135,5 +135,5 @@ if (fs.existsSync(path.join(SRC, 'icons'))) {
   copyDir(path.join(SRC, 'icons'), path.join(DIST, 'icons'));
 }
 
-console.log(`Built Safari Boost v2 extension -> ${path.relative(ROOT, DIST)}`);
+console.log(`Built SiteTint v2 extension -> ${path.relative(ROOT, DIST)}`);
 syncXcodeResources();

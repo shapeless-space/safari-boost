@@ -1,4 +1,4 @@
-# Safari Boost
+# SiteTint
 
 Per-website visual theming and perceptual dark mode for Safari on macOS, with first-class polish for regional Amazon storefronts.
 
@@ -47,6 +47,10 @@ _Avoid_: Active state, theme result
 **SurfaceDecision**:
 The pure verdict for how a single rendered page element's paint should be treated: preserved untouched, left transparent, remapped to a target color, remapped gradient, or softened shadow.
 _Avoid_: Style override, DOM mutation
+
+**StateRule**:
+A page color rule for an interactive state (hover, focus, active, checked), remapped so that it still overrides an element's resting paint.
+_Avoid_: Hover hack, pseudo-class override
 
 **SiteProfile**:
 A composable set of site-specific preservation predicates and token-driven polish rules layered on top of generic remapping (such as Amazon).

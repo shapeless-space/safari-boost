@@ -1,0 +1,83 @@
+* {
+    -webkit-user-select: none;
+    -webkit-user-drag: none;
+    cursor: default;
+}
+
+:root {
+    color-scheme: light dark;
+
+    --spacing: 14px;
+}
+
+html {
+    height: 100%;
+}
+
+body {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-direction: column;
+
+    box-sizing: border-box;
+    gap: var(--spacing);
+    margin: 0;
+    padding: 0 40px;
+    height: 100%;
+
+    font: 13px/1.45 -apple-system, sans-serif;
+}
+
+h1,
+p,
+ol {
+    margin: 0;
+}
+
+h1 {
+    font-size: 22px;
+}
+
+.status {
+    opacity: 0.7;
+}
+
+ol {
+    padding-left: 20px;
+}
+
+li + li {
+    margin-top: 6px;
+}
+
+body:not(.state-on, .state-off) .status:is(.state-on, .state-off),
+body.state-on .status:not(.state-on),
+body.state-off .status:not(.state-off) {
+    display: none;
+}
+
+button {
+    font: inherit;
+}
+
+button.primary {
+    margin-top: 6px;
+}
+
+footer {
+    display: flex;
+    gap: 16px;
+}
+
+button.link {
+    border: 0;
+    padding: 0;
+    background: none;
+    color: LinkText;
+    font-size: 12px;
+}
+
+button.link:hover {
+    text-decoration: underline;
+}

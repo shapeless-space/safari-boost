@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Programmatically generates crisp, anti-aliased RGBA PNG icons for Safari Boost.
+ * Programmatically generates crisp, anti-aliased RGBA PNG icons for SiteTint.
  * Zero external dependencies — pure Node.js zlib + PNG encoder + SDF rasterizer.
  */
 
@@ -11,6 +11,9 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const OUT_DIR = path.resolve(__dirname, '../src/icons');
+const APP_DIR = path.resolve(__dirname, '../safari/SiteTint/SiteTint');
+const APP_ICONSET = path.join(APP_DIR, 'Assets.xcassets', 'AppIcon.appiconset');
+const APP_ICON_POINTS = [16, 32, 128, 256, 512];
 const SIZES = [16, 32, 48, 64, 96, 128, 256, 512, 1024];
 
 const CRC_TABLE = new Uint32Array(256);
@@ -78,10 +81,9 @@ function sdSpark(x, y, radius) {
   return (Math.pow(Math.pow(Math.abs(x) / radius, p) + Math.pow(Math.abs(y) / radius, p), 1 / p) - 1) * radius * 0.45;
 }
 
-function samplePixel(u, v) {
+function samplePixel(u, v, aa) {
   const x = u * 2 - 1;
   const y = v * 2 - 1;
-  const aa = 0.018;
   const dSq = sdSquircle(x, y, 0.88);
   const bgA = 1 - smoothstep(-aa, aa, dSq);
   if (bgA <= 0.001) return [0, 0, 0, 0];
@@ -133,12 +135,13 @@ function renderIcon(size) {
   const buf = Buffer.alloc(size * size * 4);
   const ss = size <= 64 ? 3 : 2;
   const inv = 1 / (ss * ss);
+  const aa = 1 / size; // half a pixel in [-1, 1] icon space
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
       let rS = 0, gS = 0, bS = 0, aS = 0;
       for (let sy = 0; sy < ss; sy++) {
         for (let sx = 0; sx < ss; sx++) {
-          const [r, g, b, a] = samplePixel((x + (sx + 0.5) / ss) / size, (y + (sy + 0.5) / ss) / size);
+          const [r, g, b, a] = samplePixel((x + (sx + 0.5) / ss) / size, (y + (sy + 0.5) / ss) / size, aa);
           rS += r * a;
           gS += g * a;
           bS += b * a;
@@ -159,7 +162,12 @@ function renderIcon(size) {
 }
 
 fs.mkdirSync(OUT_DIR, { recursive: true });
-for (const size of SIZES) {
-  fs.writeFileSync(path.join(OUT_DIR, `icon-${size}.png`), renderIcon(size));
+const icons = new Map(SIZES.map((size) => [size, renderIcon(size)]));
+for (const [size, png] of icons) fs.writeFileSync(path.join(OUT_DIR, `icon-${size}.png`), png);
+for (const points of APP_ICON_POINTS) {
+  for (const scale of [1, 2]) {
+    fs.writeFileSync(path.join(APP_ICONSET, `mac-icon-${points}@${scale}x.png`), icons.get(points * scale));
+  }
 }
-console.log(`Generated ${SIZES.length} Safari Boost icons in ${OUT_DIR}`);
+fs.writeFileSync(path.join(APP_DIR, 'Resources', 'Icon.png'), icons.get(256));
+console.log(`Generated ${SIZES.length} SiteTint icons and the macOS app icon set`);

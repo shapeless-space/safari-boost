@@ -1,7 +1,7 @@
 {
   "name": "safari-boost",
   "version": "2.0.0",
-  "description": "Arc Boosts–style custom per-website colors, smart perceptual dark mode, and custom CSS for Safari on macOS",
+  "description": "Dark mode, custom colors, and custom CSS for each website, as a Safari extension for macOS",
   "private": true,
   "type": "module",
   "scripts": {
@@ -10,7 +10,9 @@
     "sync:xcode": "node scripts/sync-xcode.mjs",
     "test": "node --test tests/unit/*.test.js",
     "verify:e2e": "node scripts/verify-e2e.mjs",
-    "verify:xcode": "xcodebuild -project \"safari/Safari Boost/Safari Boost.xcodeproj\" -scheme \"Safari Boost\" -configuration Release -derivedDataPath DerivedData CODE_SIGNING_ALLOWED=NO build",
-    "verify:all": "npm run build && npm test && npm run verify:e2e && npm run verify:xcode"
+    "verify:xcode": "xcodebuild -project \"safari/SiteTint/SiteTint.xcodeproj\" -scheme \"SiteTint\" -configuration Release -derivedDataPath DerivedData CODE_SIGNING_ALLOWED=NO build",
+    "verify:all": "npm run build && npm test && npm run verify:e2e && npm run verify:xcode",
+    "screenshots": "node scripts/app-store-screenshots.mjs",
+    "release": "node scripts/release.mjs"
   }
 }

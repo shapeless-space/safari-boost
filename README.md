@@ -1,12 +1,14 @@
-# Safari Boost
+# SiteTint
 
-**Arc Boosts–style custom per-website colors, smart perceptual dark mode, and custom CSS for Safari on macOS** — with first-class layered polish for **Amazon (`amazon.*`)** as well as arbitrary websites.
+**Dark mode, custom colors, and custom CSS for each website, as a Safari extension for macOS.** SiteTint remaps each color by perceived lightness instead of inverting the page, so text stays readable. It also includes extra polish for Amazon.
+
+[Support](./SUPPORT.md) · [Privacy policy](./PRIVACY.md)
 
 ---
 
 ## Architecture (v2)
 
-Safari Boost is structured as a strict, zero-dependency 4-layer DAG enforced by automated architecture tests:
+SiteTint is structured as a strict, zero-dependency 4-layer DAG enforced by automated architecture tests:
 
 ```text
 src/foundation/  ──▶  src/domain/  ──▶  src/interpreters/  ──▶  src/apps/
@@ -24,15 +26,15 @@ src/foundation/  ──▶  src/domain/  ──▶  src/interpreters/  ──▶
 
 1. **Open the Xcode project**:
    ```bash
-   open "safari/Safari Boost/Safari Boost.xcodeproj"
+   open "safari/SiteTint/SiteTint.xcodeproj"
    ```
 2. **Select your Signing Team (one-time)**:
-   - Under **Targets → Safari Boost → Signing & Capabilities**, choose your **Team**.
-   - Repeat under **Targets → Safari Boost Extension → Signing & Capabilities** with the same **Team**.
-   - If Xcode reports the bundle identifier is unavailable, replace `app.safariboost.SafariBoost` with your own prefix across the repo (`git grep -l app.safariboost`). The extension ID must stay `<app ID>.Extension`.
+   - Under **Targets → SiteTint → Signing & Capabilities**, choose your **Team**.
+   - Repeat under **Targets → SiteTint Extension → Signing & Capabilities** with the same **Team**.
+   - If Xcode reports the bundle identifier is unavailable, replace `app.sitetint.SiteTint` with your own prefix across the repo (`git grep -l app.sitetint`). The extension ID must stay `<app ID>.Extension`.
 3. **Build & Run (`⌘R`)** targeting **My Mac**, then click **Quit and Open Safari Settings…**.
 4. **Enable in Safari → Settings (`⌘,`) → Extensions**:
-   - Check **Safari Boost** and allow access on `amazon.com` or **All Websites**.
+   - Check **SiteTint** and allow access on `amazon.com` or **All Websites**.
    - *(For unsigned local builds, enable **Safari → Settings → Advanced → Show features for web developers** and check **Develop → Allow Unsigned Extensions**.)*
 
 ---
@@ -62,4 +64,20 @@ npm run verify:xcode
 npm run verify:all
 ```
 
+## Release to the Mac App Store
+
+See [docs/app-store/README.md](./docs/app-store/README.md) for the full steps.
+
+```bash
+# Regenerate the App Store screenshots
+npm run screenshots
+
+# Archive and upload a signed build
+npm run release -- --team ABCDE12345 --upload
+```
+
 See [PLAN.md](./PLAN.md) and [docs/adr/](./docs/adr/) for detailed design notes.
+
+## Trademarks
+
+SiteTint is an independent app. It is not affiliated with, sponsored by, or approved by Apple Inc. or Amazon. Safari and Mac are trademarks of Apple Inc., registered in the U.S. and other countries and regions. Amazon is a trademark of Amazon.com, Inc. or its affiliates.

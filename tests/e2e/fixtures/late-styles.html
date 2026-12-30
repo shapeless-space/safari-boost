@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Late stylesheets</title>
+    <link rel="stylesheet" href="/slow.css" />
+    <style>body { margin: 0; background: #ffffff; color: #111111; } .card { padding: 8px; }</style>
+    <link id="lazy" rel="stylesheet" href="/lazy.css" media="print" />
+  </head>
+  <body>
+    <div id="slow" class="card slow">Slow head link <span id="slow-text">with text</span></div>
+    <div id="cross" class="card cross">Cross-origin link</div>
+    <div id="injected" class="card injected">Injected style</div>
+    <div id="lazy-card" class="card lazy">Lazy media swap</div>
+    <div id="variable" class="card" style="background: var(--late, transparent)">Variable</div>
+    <div id="hovered" class="card hovered">Hovered</div>
+    <div id="quiet" class="card">Quiet</div>
+  </body>
+</html>
