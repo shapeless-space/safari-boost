@@ -6,7 +6,7 @@
 
 import { isOk, tryCatchResult } from '../foundation/result.js';
 import { selectorReach } from '../domain/selector-reach.js';
-import { STATE_PROPS, hasStateSelector, hostSelector, restingSelector, skipBlock, splitSelectorList, stateHead } from '../domain/state-rules.js';
+import { STATE_PROPS, hasStateSelector, hostSelector, restingSelector, splitSelectorList, stateHead, withoutNegatedStates } from '../domain/state-rules.js';
 
 // Properties whose value the page may give as one `var()` in a shorthand, leaving the longhand empty
 const SHORTHANDS = Object.freeze({
@@ -119,18 +119,6 @@ export function changedColorRules(before, after) {
   return [...onlyIn(before, after), ...onlyIn(after, before), ...moved];
 }
 
-/** Drops `:not(:hover)` and the like, which hold while nobody interacts. */
-function withoutNegatedStates(selector) {
-  let out = '';
-  let i = 0;
-  while (i < selector.length) {
-    const end = selector.startsWith(':not(', i) ? skipBlock(selector, i + 4) : 0;
-    if (end && hasStateSelector(selector.slice(i, end))) i = end;
-    else out += selector[i++];
-  }
-  return out;
-}
-
 /** The elements a rule paints while nobody interacts with them; empty when it only styles a state. */
 export const restingTargets = (selectorList) =>
   splitSelectorList(selectorList)
@@ -209,12 +197,13 @@ export function readPageStyles(doc) {
         if (content) indexPseudoHosts(selector);
         const copy = { selector, declarations, conditions, localVars };
         if (colors.length > 0 || content) {
+          const clearsImage = colors.some((color) => color.startsWith('background-image:'));
           const canCopy = !content && !setsColorVars && !colors.some((color) => UNCOPIED_RE.test(color));
           const isInherited = setsColorVars || Boolean(declarations.color);
           addColorRule([...conditions, selector, ...colors, content].join('\n'), { selector, isInherited }, conditions);
           for (const target of stateTargets(selector)) {
             stateRules.push({ ...target, isInherited });
-            if (HAS_CHECKED_RE.test(target.selector)) toggleRules.push({ selector: target.selector, copy: canCopy ? copy : null });
+            if (HAS_CHECKED_RE.test(target.selector)) toggleRules.push({ selector: target.selector, copy: canCopy ? copy : null, clearsImage });
           }
         }
         if (Object.keys(declarations).length > 0) rules.push(copy);

@@ -1160,6 +1160,46 @@ async function verifyRestingStatesE2e(browser) {
     await settle();
     if (lch(await bg('late')).L > 0.5) problems.push(`Late stylesheet with a :placeholder-shown rule: ${await bg('late')}`);
 
+    // Text color that comes from a painted wrapper must not be mapped a second time
+    const ink = (id) => page.evaluate((id) => getComputedStyle(document.getElementById(id)).color, id);
+    await page.evaluate(() => {
+      for (const id of ['note', 'in-link']) document.getElementById(id).classList.add('on');
+      document.getElementById('note-2').after(Object.assign(document.createElement('p'), { id: 'note-3', textContent: 'Added' }));
+    });
+    await settle();
+    for (const id of ['note', 'bold', 'note-3']) {
+      if ((await ink(id)) !== (await ink('note-2'))) problems.push(`Inherited text color of ${id}: ${await ink(id)}, expected ${await ink('note-2')}`);
+    }
+    await page.hover('#link');
+    if ((await ink('in-link')) !== (await ink('link'))) problems.push('A repainted child must follow the hover color of its link');
+    await page.hover();
+
+    await page.evaluate(() => { document.getElementById('menu').classList.remove('current'); document.getElementById('menu-2').classList.add('current'); });
+    await settle();
+    if (lch(parseCssColor(await bg('menu-link')).value.a ? await bg('menu-link') : '#000000').C >= 0.05) problems.push('Menu item left: must not be blue');
+    await blue('menu-link-2', 'Menu item entered, with :not(:hover)');
+
+    await page.evaluate(() => { document.getElementById('gloss').click(); document.getElementById('deep-open').classList.add('unfolded'); });
+    await settle();
+    const gloss = await page.evaluate(() => getComputedStyle(document.getElementById('glossy')).backgroundImage);
+    if (gloss !== 'none') problems.push(`A checked color must replace the gradient: ${gloss}`);
+    await blue('deep-item', 'Nested rules below :has()');
+
+    await page.evaluate(() => {
+      document.head.append(Object.assign(document.createElement('style'), { textContent: '.late-hover { outline: 2px solid #cccccc }' }));
+    });
+    await settle();
+    await page.evaluate(() => {
+      document.head.append(Object.assign(document.createElement('style'), { textContent: '.late-hover:hover { outline-color: #0b57d0 }' }));
+    });
+    await settle(300);
+    const outline = () => page.evaluate(() => getComputedStyle(document.getElementById('newly')).outlineColor);
+    const restingOutline = await outline();
+    await page.hover('#newly');
+    await settle();
+    if ((await outline()) === restingOutline) problems.push('A hover rule that arrives late must show on painted elements');
+    await page.hover();
+
     const icon = await page.evaluate(() => Array.from(document.querySelectorAll('#icon path'), (el) => getComputedStyle(el).fill));
     if (Math.abs(lch(icon[0]).L - lch(icon[1]).L) < 0.06) problems.push(`Two-tone icon merged: ${icon}`);
 

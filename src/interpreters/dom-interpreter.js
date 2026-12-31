@@ -175,8 +175,9 @@ export function createDomInterpreter({ doc, win }) {
   let internalMutation = false;
   const restyledNodes = new Set();
   const readInState = new Map();
-  let toggleSelector = '';
-  let toggleMatches = new Set();
+  // `:checked` rules to follow, as `{ selector, matches, isNeeded }`
+  let followedToggles = [];
+  let inheritedInk = null;
   let mayHaveChangedStates = false;
   let inlineRepaints = new WeakMap();
   let pageStyles = null;
@@ -255,6 +256,10 @@ export function createDomInterpreter({ doc, win }) {
       pseudo: readPseudo ? Object.fromEntries(PSEUDO_NAMES.map((name) => [name, capturePseudo(el, name)])) : null,
       effectiveBgColor: null,
     };
+    if (inheritedInk) {
+      record.computed = withPageInk(record.computed);
+      record.pseudo = withPageInk(record.pseudo);
+    }
     snapshots.set(el, record);
     return record;
   }
@@ -299,10 +304,30 @@ export function createDomInterpreter({ doc, win }) {
     for (const el of marked) if (!snapshots.has(el)) stripCopiedPaint(el);
   }
 
+  /**
+   * The text color that `root` gets from its painted parent, and the page's own color it stands for.
+   * Null when the parent shows its own page color.
+   */
+  function inkFromAbove(root) {
+    const rec = root.parentElement && snapshots.get(root.parentElement);
+    if (!rec) return null;
+    const painted = win.getComputedStyle(root.parentElement).color;
+    return painted && painted !== rec.computed.color ? { painted, own: rec.computed.color } : null;
+  }
+
+  /** Puts the page's color back wherever a reading holds the painted one, also through `currentcolor`. */
+  function withPageInk(reading) {
+    if (typeof reading === 'string') return reading.split(inheritedInk.painted).join(inheritedInk.own);
+    if (Array.isArray(reading)) return reading.map(withPageInk);
+    if (!reading || typeof reading !== 'object') return reading;
+    return Object.fromEntries(Object.entries(reading).map(([key, value]) => [key, withPageInk(value)]));
+  }
+
   // Reads the whole subtree before any write, so children never observe a painted parent
   // and the browser recalculates style once instead of once per element.
   function captureSubtree(root) {
     stripCopiesIn(root);
+    inheritedInk = inkFromAbove(root);
     const selector = pageStyles.pseudoHostSelector;
     const hosts = new Set(selector ? root.querySelectorAll(selector) : []);
     if (selector && root.matches(selector)) hosts.add(root);
@@ -344,6 +369,17 @@ export function createDomInterpreter({ doc, win }) {
   function withState(rec, cssProp, css) {
     const reacts = css !== null && stateProps.has(cssProp) && !(rec.inlineProps[cssProp] && rec.inlineProps[cssProp].value);
     return reacts ? `var(${STATE_VAR_PREFIX}${cssProp}, ${css})` : css;
+  }
+
+  /** Elements painted before any state rule set these properties do not react to states yet. */
+  function letPaintReact(props) {
+    if (props.length === 0) return;
+    for (const el of mappedElements) {
+      const rec = snapshots.get(el);
+      const fixed = props.filter((prop) => rec.applied.has(prop));
+      for (const prop of fixed) applyPaint(el, rec, prop, withState(rec, prop, rec.applied.get(prop)));
+      if (fixed.length > 0) syncMapped(el, rec);
+    }
   }
 
   function interpretDecision(el, rec, cssProp, decision) {
@@ -388,8 +424,7 @@ export function createDomInterpreter({ doc, win }) {
     for (const el of Array.from(mappedElements)) releaseElement(el);
     snapshots = new WeakMap();
     readInState.clear();
-    toggleSelector = '';
-    toggleMatches = new Set();
+    followedToggles = [];
   }
 
   function inheritedBgColor(el) {
@@ -706,8 +741,8 @@ export function createDomInterpreter({ doc, win }) {
           remember(el, PASSING_STATES.filter((state) => el.matches(state)));
         }
       }
-      for (const el of toggleSelector ? [root, ...root.querySelectorAll(toggleSelector)] : []) {
-        if (el.matches(toggleSelector)) toggleMatches.add(el);
+      for (const { selector, matches } of followedToggles) {
+        for (const el of [root, ...root.querySelectorAll(selector)]) if (el.matches(selector)) matches.add(el);
       }
     }
   }
@@ -719,33 +754,43 @@ export function createDomInterpreter({ doc, win }) {
     return ended.map(([el]) => el);
   }
 
-  const matchToggles = () => {
-    if (!toggleSelector) return new Set();
+  const matchToggles = (selector) => {
     const html = doc.documentElement;
-    return new Set([...(html.matches(toggleSelector) ? [html] : []), ...html.querySelectorAll(toggleSelector)]);
+    return new Set([...(html.matches(selector) ? [html] : []), ...html.querySelectorAll(selector)]);
   };
 
-  /** Watches the `:checked` rules that are not among the `copied` state rules. */
+  /**
+   * Watches the `:checked` rules that are not among the `copied` state rules. Copied ones cannot
+   * remove a painted gradient, so those that would are watched for the elements that have one.
+   */
   function followToggles(copied) {
-    const selector = isAnyOf(pageStyles.toggleRules.filter(({ copy }) => !copied.has(copy)).map((rule) => rule.selector));
-    if (selector === toggleSelector) return;
-    toggleSelector = selector;
-    toggleMatches = matchToggles();
+    const selectorOf = (test) => isAnyOf(pageStyles.toggleRules.filter(test).map(({ selector }) => selector));
+    const hasPaintedImage = (el) => snapshots.has(el) && snapshots.get(el).applied.has('background-image');
+    followedToggles = [
+      { selector: selectorOf(({ copy }) => !copied.has(copy)), isNeeded: () => true },
+      { selector: selectorOf(({ copy, clearsImage }) => clearsImage && copied.has(copy)), isNeeded: hasPaintedImage },
+    ]
+      .filter(({ selector }) => selector)
+      .map((toggle) => {
+        const same = followedToggles.find(({ selector }) => selector === toggle.selector);
+        return { ...toggle, matches: same ? same.matches : matchToggles(toggle.selector) };
+      });
   }
 
   /** The elements that a control turned on or off through a `:checked` rule our state rules cannot copy. */
   function takeToggled() {
-    const before = toggleMatches;
-    toggleMatches = matchToggles();
-    const changed = [
-      ...Array.from(before).filter((el) => !toggleMatches.has(el)),
-      ...Array.from(toggleMatches).filter((el) => !before.has(el)),
-    ];
+    const changed = [];
+    followedToggles = followedToggles.map(({ selector, isNeeded, matches }) => {
+      const now = matchToggles(selector);
+      const differing = [...Array.from(matches).filter((el) => !now.has(el)), ...Array.from(now).filter((el) => !matches.has(el))];
+      changed.push(...differing.filter(isNeeded));
+      return { selector, isNeeded, matches: now };
+    });
     return changed.some((el) => el === doc.documentElement || el === doc.body) ? [doc.body] : changed;
   }
 
   function onStateEvent() {
-    if (!activeTheme || !pageStyles || (readInState.size === 0 && !toggleSelector)) return;
+    if (!activeTheme || !pageStyles || (readInState.size === 0 && followedToggles.length === 0)) return;
     mayHaveChangedStates = true;
     scheduleFlush();
   }
@@ -803,7 +848,9 @@ export function createDomInterpreter({ doc, win }) {
       if ((mayHaveChangedStates || rereadStyles) && doc.body) recolored.push(...takeEndedStates(), ...takeToggled());
       mayHaveChangedStates = false;
       const changedRules = switchedRules.splice(0);
+      const reactingProps = stateProps;
       if (rereadStyles) changedRules.push(...rereadPageStyles());
+      letPaintReact(Array.from(stateProps).filter((prop) => !reactingProps.has(prop)));
       recolored.push(...limitFullRereads(elementsRecoloredBy(changedRules)));
       const restyled = outermost(Array.from(new Set(recolored)).filter((node) => node.isConnected));
       if (restyled.includes(doc.body)) fullyReadAt = Date.now();

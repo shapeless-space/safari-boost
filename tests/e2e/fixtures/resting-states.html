@@ -48,6 +48,13 @@
       input:checked + .tick::before { content: "✓"; }
       .edge { border: 0 solid #eeeeee; }
       input:checked + .edge { border-width: 3px; }
+      .muted { color: #555555; }
+      .note.on { outline: 0 solid #cccccc; }
+      .link:hover { color: #0b57d0; }
+      .menu.current > a:not(:hover) { background: #0b57d0; }
+      .glossy { background: linear-gradient(#eeeeee, #dddddd); }
+      input:checked + .glossy { background: #2196f3; }
+      .deep:has(.unfolded) { & .deep-nav { & .deep-item { background: #0b57d0; } } }
       .painted { background: #ffffff; color: #111111; }
     </style>
   </head>
@@ -73,6 +80,12 @@
     <div><input id="ticked" type="checkbox" /><span id="tick" class="tick">Tick</span></div>
     <div><input id="edged" type="checkbox" /><span id="edge" class="edge">Edge</span></div>
     <div><span id="lane-off" class="lane">Off</span></div><div id="late" class="late">Late</div>
+    <div class="muted"><p id="note" class="note">Note <b id="bold">bold</b></p><p id="note-2" class="note">Note</p>
+      <span class="link" id="link"><i id="in-link" class="note">Link</i></span></div>
+    <div id="menu" class="menu current"><a id="menu-link">Menu</a></div><div id="menu-2" class="menu"><a id="menu-link-2">Menu</a></div>
+    <div><input id="gloss" type="checkbox" /><span id="glossy" class="glossy">Glossy</span></div>
+    <div class="deep"><i id="deep-open">x</i><div class="deep-nav"><span id="deep-item" class="deep-item">Deep</span></div></div>
+    <div id="newly" class="late-hover">Newly</div>
     <svg id="icon" width="20" height="20" style="color: #222222"><path fill="currentColor" d="M0 0h9v9z" /><path fill="#444" d="M9 9h9v9z" /></svg>
     <div id="nested" class="nested">Nested</div>
     <div id="painted" class="painted" style="background: #fff3c4">Painted</div>

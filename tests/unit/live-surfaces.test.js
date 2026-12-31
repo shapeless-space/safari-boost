@@ -262,6 +262,8 @@ test('selector reach: a class or attribute only affects the elements its selecto
   assert.deepEqual(reach('.dark\\:bg:is(.dark *)'), [['.dark:bg', true, null, null], ['.dark', true, '.dark\\:bg', null]]);
   assert.deepEqual(reach('.x:not(.off)')[1], ['.off', true, null, null]);
   // Pseudo-classes that follow an attribute, and matches that sit above the changed element
+  // What holds while nobody interacts must not leave an empty, invalid `:not()` behind
+  assert.deepEqual(reach('.on > a:not(:hover)'), [['.on', false, 'a', null]]);
   assert.deepEqual(reach('button:disabled'), [['[disabled', true, null, null]]);
   assert.deepEqual(reach('input:not(:read-only)'), [['[readonly', true, null, null]]);
   assert.deepEqual(selectorReach('.f:has(.on) b'), [
@@ -272,6 +274,7 @@ test('selector reach: a class or attribute only affects the elements its selecto
   assert.deepEqual(above('.f:not(:has(.on))'), [['.on', '.f', null, null, null]]);
   assert.deepEqual(above('.f:not(.x:has(.on))'), [['.on', '.f', null, null, null]]);
   assert.deepEqual(above('.f:is(.a, :has(.on))'), [['.on', '.f:is(.a, *)', null, null, null]]);
+  assert.deepEqual(above(':is(:is(.f:has(.on)) .g) .h'), [['.on', ':is(.f)', null, ':is(:is(.f) .g) .h', null]]);
   assert.deepEqual(above('.f:has(~ .on)'), [['.on', '.f', '~', null, null]]);
   assert.deepEqual(above(':is(.f):has(.on, + .b)'), [['.on', ':is(.f)', null, null, null], ['.b', ':is(.f)', '+', null, null]]);
   assert.deepEqual(above('.f:has(.on) + .g'), [['.on', '.f', null, null, '.g']]);

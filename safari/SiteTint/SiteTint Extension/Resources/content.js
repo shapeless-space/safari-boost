@@ -2471,8 +2471,9 @@ function createDomInterpreter({ doc, win }) {
   let internalMutation = false;
   const restyledNodes = new Set();
   const readInState = new Map();
-  let toggleSelector = '';
-  let toggleMatches = new Set();
+  // `:checked` rules to follow, as `{ selector, matches, isNeeded }`
+  let followedToggles = [];
+  let inheritedInk = null;
   let mayHaveChangedStates = false;
   let inlineRepaints = new WeakMap();
   let pageStyles = null;
@@ -2551,6 +2552,10 @@ function createDomInterpreter({ doc, win }) {
       pseudo: readPseudo ? Object.fromEntries(PSEUDO_NAMES.map((name) => [name, capturePseudo(el, name)])) : null,
       effectiveBgColor: null,
     };
+    if (inheritedInk) {
+      record.computed = withPageInk(record.computed);
+      record.pseudo = withPageInk(record.pseudo);
+    }
     snapshots.set(el, record);
     return record;
   }
@@ -2595,10 +2600,30 @@ function createDomInterpreter({ doc, win }) {
     for (const el of marked) if (!snapshots.has(el)) stripCopiedPaint(el);
   }
 
+  /**
+   * The text color that `root` gets from its painted parent, and the page's own color it stands for.
+   * Null when the parent shows its own page color.
+   */
+  function inkFromAbove(root) {
+    const rec = root.parentElement && snapshots.get(root.parentElement);
+    if (!rec) return null;
+    const painted = win.getComputedStyle(root.parentElement).color;
+    return painted && painted !== rec.computed.color ? { painted, own: rec.computed.color } : null;
+  }
+
+  /** Puts the page's color back wherever a reading holds the painted one, also through `currentcolor`. */
+  function withPageInk(reading) {
+    if (typeof reading === 'string') return reading.split(inheritedInk.painted).join(inheritedInk.own);
+    if (Array.isArray(reading)) return reading.map(withPageInk);
+    if (!reading || typeof reading !== 'object') return reading;
+    return Object.fromEntries(Object.entries(reading).map(([key, value]) => [key, withPageInk(value)]));
+  }
+
   // Reads the whole subtree before any write, so children never observe a painted parent
   // and the browser recalculates style once instead of once per element.
   function captureSubtree(root) {
     stripCopiesIn(root);
+    inheritedInk = inkFromAbove(root);
     const selector = pageStyles.pseudoHostSelector;
     const hosts = new Set(selector ? root.querySelectorAll(selector) : []);
     if (selector && root.matches(selector)) hosts.add(root);
@@ -2640,6 +2665,17 @@ function createDomInterpreter({ doc, win }) {
   function withState(rec, cssProp, css) {
     const reacts = css !== null && stateProps.has(cssProp) && !(rec.inlineProps[cssProp] && rec.inlineProps[cssProp].value);
     return reacts ? `var(${STATE_VAR_PREFIX}${cssProp}, ${css})` : css;
+  }
+
+  /** Elements painted before any state rule set these properties do not react to states yet. */
+  function letPaintReact(props) {
+    if (props.length === 0) return;
+    for (const el of mappedElements) {
+      const rec = snapshots.get(el);
+      const fixed = props.filter((prop) => rec.applied.has(prop));
+      for (const prop of fixed) applyPaint(el, rec, prop, withState(rec, prop, rec.applied.get(prop)));
+      if (fixed.length > 0) syncMapped(el, rec);
+    }
   }
 
   function interpretDecision(el, rec, cssProp, decision) {
@@ -2684,8 +2720,7 @@ function createDomInterpreter({ doc, win }) {
     for (const el of Array.from(mappedElements)) releaseElement(el);
     snapshots = new WeakMap();
     readInState.clear();
-    toggleSelector = '';
-    toggleMatches = new Set();
+    followedToggles = [];
   }
 
   function inheritedBgColor(el) {
@@ -3002,8 +3037,8 @@ function createDomInterpreter({ doc, win }) {
           remember(el, PASSING_STATES.filter((state) => el.matches(state)));
         }
       }
-      for (const el of toggleSelector ? [root, ...root.querySelectorAll(toggleSelector)] : []) {
-        if (el.matches(toggleSelector)) toggleMatches.add(el);
+      for (const { selector, matches } of followedToggles) {
+        for (const el of [root, ...root.querySelectorAll(selector)]) if (el.matches(selector)) matches.add(el);
       }
     }
   }
@@ -3015,33 +3050,43 @@ function createDomInterpreter({ doc, win }) {
     return ended.map(([el]) => el);
   }
 
-  const matchToggles = () => {
-    if (!toggleSelector) return new Set();
+  const matchToggles = (selector) => {
     const html = doc.documentElement;
-    return new Set([...(html.matches(toggleSelector) ? [html] : []), ...html.querySelectorAll(toggleSelector)]);
+    return new Set([...(html.matches(selector) ? [html] : []), ...html.querySelectorAll(selector)]);
   };
 
-  /** Watches the `:checked` rules that are not among the `copied` state rules. */
+  /**
+   * Watches the `:checked` rules that are not among the `copied` state rules. Copied ones cannot
+   * remove a painted gradient, so those that would are watched for the elements that have one.
+   */
   function followToggles(copied) {
-    const selector = isAnyOf(pageStyles.toggleRules.filter(({ copy }) => !copied.has(copy)).map((rule) => rule.selector));
-    if (selector === toggleSelector) return;
-    toggleSelector = selector;
-    toggleMatches = matchToggles();
+    const selectorOf = (test) => isAnyOf(pageStyles.toggleRules.filter(test).map(({ selector }) => selector));
+    const hasPaintedImage = (el) => snapshots.has(el) && snapshots.get(el).applied.has('background-image');
+    followedToggles = [
+      { selector: selectorOf(({ copy }) => !copied.has(copy)), isNeeded: () => true },
+      { selector: selectorOf(({ copy, clearsImage }) => clearsImage && copied.has(copy)), isNeeded: hasPaintedImage },
+    ]
+      .filter(({ selector }) => selector)
+      .map((toggle) => {
+        const same = followedToggles.find(({ selector }) => selector === toggle.selector);
+        return { ...toggle, matches: same ? same.matches : matchToggles(toggle.selector) };
+      });
   }
 
   /** The elements that a control turned on or off through a `:checked` rule our state rules cannot copy. */
   function takeToggled() {
-    const before = toggleMatches;
-    toggleMatches = matchToggles();
-    const changed = [
-      ...Array.from(before).filter((el) => !toggleMatches.has(el)),
-      ...Array.from(toggleMatches).filter((el) => !before.has(el)),
-    ];
+    const changed = [];
+    followedToggles = followedToggles.map(({ selector, isNeeded, matches }) => {
+      const now = matchToggles(selector);
+      const differing = [...Array.from(matches).filter((el) => !now.has(el)), ...Array.from(now).filter((el) => !matches.has(el))];
+      changed.push(...differing.filter(isNeeded));
+      return { selector, isNeeded, matches: now };
+    });
     return changed.some((el) => el === doc.documentElement || el === doc.body) ? [doc.body] : changed;
   }
 
   function onStateEvent() {
-    if (!activeTheme || !pageStyles || (readInState.size === 0 && !toggleSelector)) return;
+    if (!activeTheme || !pageStyles || (readInState.size === 0 && followedToggles.length === 0)) return;
     mayHaveChangedStates = true;
     scheduleFlush();
   }
@@ -3099,7 +3144,9 @@ function createDomInterpreter({ doc, win }) {
       if ((mayHaveChangedStates || rereadStyles) && doc.body) recolored.push(...takeEndedStates(), ...takeToggled());
       mayHaveChangedStates = false;
       const changedRules = switchedRules.splice(0);
+      const reactingProps = stateProps;
       if (rereadStyles) changedRules.push(...rereadPageStyles());
+      letPaintReact(Array.from(stateProps).filter((prop) => !reactingProps.has(prop)));
       recolored.push(...limitFullRereads(elementsRecoloredBy(changedRules)));
       const restyled = outermost(Array.from(new Set(recolored)).filter((node) => node.isConnected));
       if (restyled.includes(doc.body)) fullyReadAt = Date.now();
@@ -3825,8 +3872,9 @@ function splitArguments(compound) {
 
 /**
  * Takes every `:has()` out of a compound, also out of `:not(:has(.x))`. `outside` is the compound
- * without them, `inside` holds their arguments, and `holder` matches every element that could have
- * them, so it leaves out a `:not()` that contained one.
+ * without them, and `holder` matches every element that could have them, so it leaves out a `:not()`
+ * that contained one. `inside` holds their arguments as `{ arg, holder }`, where `holder` is only set
+ * when the element with the `:has()` is around the compound: `.card` in `:is(.card:has(.x) .item)`.
  */
 function takeHas(compound) {
   const inside = [];
@@ -3837,10 +3885,10 @@ function takeHas(compound) {
     const [name] = /^:(?:has|not|is|where)(?=\()/.exec(compound.slice(i, i + 7)) || [];
     const end = name ? skipBlock(compound, i + name.length) : 0;
     const arg = name ? compound.slice(i + name.length + 1, end - 1) : '';
-    if (name === ':has') inside.push(...splitSelectorList(arg));
+    if (name === ':has') inside.push(...splitSelectorList(arg).map((part) => ({ arg: part, holder: null })));
     else if (name && arg.includes(':has(')) {
-      const nested = splitSelectorList(arg).map(takeHas);
-      const rest = nested.map((part) => part.outside).filter((part) => part.trim());
+      const nested = splitSelectorList(arg).map(takeHasFromCompounds);
+      const rest = nested.map((part) => part.outside).filter((part) => part !== '*');
       inside.push(...nested.flatMap((part) => part.inside));
       if (rest.length > 0) outside += `${name}(${rest.join(', ')})`;
       if (name !== ':not') holder += `${name}(${nested.map((part) => part.holder).join(', ')})`;
@@ -3854,6 +3902,18 @@ function takeHas(compound) {
     i = end;
   }
   return { outside, inside, holder: holder || '*' };
+}
+
+function takeHasFromCompounds(selector) {
+  const compounds = splitCompounds(selector);
+  const parts = compounds.map(({ text }) => takeHas(text));
+  const last = parts[parts.length - 1];
+  const join = (texts) => joinCompounds(compounds.map(({ combinator }, i) => ({ combinator, text: texts[i] || '*' })));
+  return {
+    outside: join(parts.map((part) => part.outside)),
+    holder: join(parts.map((part) => (part === last ? part.holder : part.outside))),
+    inside: parts.flatMap((part) => part.inside.map(({ arg, holder }) => ({ arg, holder: holder || (part === last ? null : part.holder) }))),
+  };
 }
 
 /** How a `:has()` argument looks sideways: at the next sibling, at any later one, or not at all. */
@@ -3883,15 +3943,13 @@ function selectorReach(selector) {
     const isBeside = target !== null && '+~'.includes(rest[0].combinator);
     const within = isBeside ? null : target;
     const beside = isBeside ? target : null;
-    const holders = inside.flatMap((arg) =>
-      tokensIn(arg).map((token) => ({
-        token,
-        self: false,
-        within: null,
-        beside: null,
-        above: { holder, sibling: siblingsOf(arg), within, beside },
-      }))
-    );
+    const holders = inside.flatMap(({ arg, holder: around }) => {
+      const sibling = siblingsOf(arg);
+      const above = around
+        ? { holder: around, sibling, within: joinCompounds([{ combinator: '', text: outside }, ...rest]), beside: null }
+        : { holder, sibling, within, beside };
+      return tokensIn(arg).map((token) => ({ token, self: false, within: null, beside: null, above }));
+    });
     if (target !== null) {
       const around = [plain, ...args].flatMap(tokensIn).map((token) => ({ token, self: false, within, beside }));
       return [...around, ...holders];
@@ -3955,7 +4013,19 @@ const hostSelector = (selector) =>
 
 /** The selector without its states and pseudo-element: what it matches when nobody interacts. */
 const restingSelector = (selector) =>
-  hostSelector(selector.replace(STATE_RE, (token) => (isState(token) ? '' : token)));
+  hostSelector(withoutNegatedStates(selector).replace(STATE_RE, (token) => (isState(token) ? '' : token)));
+
+/** Drops `:not(:hover)` and the like, which hold while nobody interacts. */
+function withoutNegatedStates(selector) {
+  let out = '';
+  let i = 0;
+  while (i < selector.length) {
+    const end = selector.startsWith(':not(', i) ? skipBlock(selector, i + 4) : 0;
+    if (end && hasStateSelector(selector.slice(i, end))) i = end;
+    else out += selector[i++];
+  }
+  return out;
+}
 
 /** Properties that painted elements must let state rules override. */
 function statePropsOf(rules) {
@@ -4183,6 +4253,7 @@ function compileStateRules(rules, theme, lookup, sample = () => null) {
     : { css: out.join('\n'), props: new Set(weakest.keys()), copied };
 }
 
+exports.withoutNegatedStates = withoutNegatedStates;
 exports.statePropsOf = statePropsOf;
 exports.skipBlock = skipBlock;
 exports.stateHead = stateHead;
@@ -4206,7 +4277,7 @@ exports.restingSelector = restingSelector;
  */
 const { isOk, tryCatchResult } = __require("foundation/result.js");
 const { selectorReach } = __require("domain/selector-reach.js");
-const { STATE_PROPS, hasStateSelector, hostSelector, restingSelector, skipBlock, splitSelectorList, stateHead } = __require("domain/state-rules.js");
+const { STATE_PROPS, hasStateSelector, hostSelector, restingSelector, splitSelectorList, stateHead, withoutNegatedStates } = __require("domain/state-rules.js");
 
 // Properties whose value the page may give as one `var()` in a shorthand, leaving the longhand empty
 const SHORTHANDS = Object.freeze({
@@ -4319,18 +4390,6 @@ function changedColorRules(before, after) {
   return [...onlyIn(before, after), ...onlyIn(after, before), ...moved];
 }
 
-/** Drops `:not(:hover)` and the like, which hold while nobody interacts. */
-function withoutNegatedStates(selector) {
-  let out = '';
-  let i = 0;
-  while (i < selector.length) {
-    const end = selector.startsWith(':not(', i) ? skipBlock(selector, i + 4) : 0;
-    if (end && hasStateSelector(selector.slice(i, end))) i = end;
-    else out += selector[i++];
-  }
-  return out;
-}
-
 /** The elements a rule paints while nobody interacts with them; empty when it only styles a state. */
 const restingTargets = (selectorList) =>
   splitSelectorList(selectorList)
@@ -4408,12 +4467,13 @@ function readPageStyles(doc) {
         if (content) indexPseudoHosts(selector);
         const copy = { selector, declarations, conditions, localVars };
         if (colors.length > 0 || content) {
+          const clearsImage = colors.some((color) => color.startsWith('background-image:'));
           const canCopy = !content && !setsColorVars && !colors.some((color) => UNCOPIED_RE.test(color));
           const isInherited = setsColorVars || Boolean(declarations.color);
           addColorRule([...conditions, selector, ...colors, content].join('\n'), { selector, isInherited }, conditions);
           for (const target of stateTargets(selector)) {
             stateRules.push({ ...target, isInherited });
-            if (HAS_CHECKED_RE.test(target.selector)) toggleRules.push({ selector: target.selector, copy: canCopy ? copy : null });
+            if (HAS_CHECKED_RE.test(target.selector)) toggleRules.push({ selector: target.selector, copy: canCopy ? copy : null, clearsImage });
           }
         }
         if (Object.keys(declarations).length > 0) rules.push(copy);

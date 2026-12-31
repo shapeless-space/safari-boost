@@ -45,7 +45,19 @@ export const hostSelector = (selector) =>
 
 /** The selector without its states and pseudo-element: what it matches when nobody interacts. */
 export const restingSelector = (selector) =>
-  hostSelector(selector.replace(STATE_RE, (token) => (isState(token) ? '' : token)));
+  hostSelector(withoutNegatedStates(selector).replace(STATE_RE, (token) => (isState(token) ? '' : token)));
+
+/** Drops `:not(:hover)` and the like, which hold while nobody interacts. */
+export function withoutNegatedStates(selector) {
+  let out = '';
+  let i = 0;
+  while (i < selector.length) {
+    const end = selector.startsWith(':not(', i) ? skipBlock(selector, i + 4) : 0;
+    if (end && hasStateSelector(selector.slice(i, end))) i = end;
+    else out += selector[i++];
+  }
+  return out;
+}
 
 /** Properties that painted elements must let state rules override. */
 export function statePropsOf(rules) {

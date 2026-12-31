@@ -68,8 +68,9 @@ function splitArguments(compound) {
 
 /**
  * Takes every `:has()` out of a compound, also out of `:not(:has(.x))`. `outside` is the compound
- * without them, `inside` holds their arguments, and `holder` matches every element that could have
- * them, so it leaves out a `:not()` that contained one.
+ * without them, and `holder` matches every element that could have them, so it leaves out a `:not()`
+ * that contained one. `inside` holds their arguments as `{ arg, holder }`, where `holder` is only set
+ * when the element with the `:has()` is around the compound: `.card` in `:is(.card:has(.x) .item)`.
  */
 function takeHas(compound) {
   const inside = [];
@@ -80,10 +81,10 @@ function takeHas(compound) {
     const [name] = /^:(?:has|not|is|where)(?=\()/.exec(compound.slice(i, i + 7)) || [];
     const end = name ? skipBlock(compound, i + name.length) : 0;
     const arg = name ? compound.slice(i + name.length + 1, end - 1) : '';
-    if (name === ':has') inside.push(...splitSelectorList(arg));
+    if (name === ':has') inside.push(...splitSelectorList(arg).map((part) => ({ arg: part, holder: null })));
     else if (name && arg.includes(':has(')) {
-      const nested = splitSelectorList(arg).map(takeHas);
-      const rest = nested.map((part) => part.outside).filter((part) => part.trim());
+      const nested = splitSelectorList(arg).map(takeHasFromCompounds);
+      const rest = nested.map((part) => part.outside).filter((part) => part !== '*');
       inside.push(...nested.flatMap((part) => part.inside));
       if (rest.length > 0) outside += `${name}(${rest.join(', ')})`;
       if (name !== ':not') holder += `${name}(${nested.map((part) => part.holder).join(', ')})`;
@@ -97,6 +98,18 @@ function takeHas(compound) {
     i = end;
   }
   return { outside, inside, holder: holder || '*' };
+}
+
+function takeHasFromCompounds(selector) {
+  const compounds = splitCompounds(selector);
+  const parts = compounds.map(({ text }) => takeHas(text));
+  const last = parts[parts.length - 1];
+  const join = (texts) => joinCompounds(compounds.map(({ combinator }, i) => ({ combinator, text: texts[i] || '*' })));
+  return {
+    outside: join(parts.map((part) => part.outside)),
+    holder: join(parts.map((part) => (part === last ? part.holder : part.outside))),
+    inside: parts.flatMap((part) => part.inside.map(({ arg, holder }) => ({ arg, holder: holder || (part === last ? null : part.holder) }))),
+  };
 }
 
 /** How a `:has()` argument looks sideways: at the next sibling, at any later one, or not at all. */
@@ -126,15 +139,13 @@ export function selectorReach(selector) {
     const isBeside = target !== null && '+~'.includes(rest[0].combinator);
     const within = isBeside ? null : target;
     const beside = isBeside ? target : null;
-    const holders = inside.flatMap((arg) =>
-      tokensIn(arg).map((token) => ({
-        token,
-        self: false,
-        within: null,
-        beside: null,
-        above: { holder, sibling: siblingsOf(arg), within, beside },
-      }))
-    );
+    const holders = inside.flatMap(({ arg, holder: around }) => {
+      const sibling = siblingsOf(arg);
+      const above = around
+        ? { holder: around, sibling, within: joinCompounds([{ combinator: '', text: outside }, ...rest]), beside: null }
+        : { holder, sibling, within, beside };
+      return tokensIn(arg).map((token) => ({ token, self: false, within: null, beside: null, above }));
+    });
     if (target !== null) {
       const around = [plain, ...args].flatMap(tokensIn).map((token) => ({ token, self: false, within, beside }));
       return [...around, ...holders];
