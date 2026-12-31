@@ -251,15 +251,23 @@ export async function launchHeadlessBrowser() {
       await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 });
     }
 
-    /** Moves the real pointer over an element, or to the page corner when no selector is given. */
-    async function hover(selector = null) {
-      const at = selector
-        ? await evaluate(({ sel }) => {
+    const pointAt = async (selector) =>
+      selector
+        ? evaluate(({ sel }) => {
             const r = document.querySelector(sel).getBoundingClientRect();
             return { x: r.left + Math.min(4, r.width / 2), y: r.top + r.height / 2 };
           }, { sel: selector })
         : { x: 1, y: 1 };
-      await send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...at });
+
+    /** Moves the real pointer over an element, or to the page corner when no selector is given. */
+    async function hover(selector = null) {
+      await send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...(await pointAt(selector)) });
+    }
+
+    /** Presses or releases the real mouse button, over an element or at the page corner. */
+    async function mouse(type, selector = null) {
+      const at = await pointAt(selector);
+      await send('Input.dispatchMouseEvent', { type, ...at, button: 'left', clickCount: 1 });
     }
 
     async function screenshot(filePath) {
@@ -286,6 +294,7 @@ export async function launchHeadlessBrowser() {
       evaluate,
       clickSelector,
       hover,
+      mouse,
       screenshot,
       getErrors: () => [...errors],
       close: closePage,
@@ -308,6 +317,10 @@ export async function launchHeadlessBrowser() {
       // ignore
     }
     await exited;
+    // A Chrome that ignored the polite signal would keep this process alive through its output pipes
+    if (proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL');
+    proc.stdout.destroy();
+    proc.stderr.destroy();
     try {
       fs.rmSync(userDataDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
     } catch {

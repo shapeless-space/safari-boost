@@ -1048,7 +1048,81 @@ async function verifyRestingStatesE2e(browser) {
 
     await page.evaluate(() => document.getElementById('message').classList.add('bad'));
     await settle();
-    if (lch(await bg('field')).C < 0.05) problems.push(':has() must recolor the ancestor');
+    const blue = async (id, label) => { if (lch(await bg(id)).C < 0.05) problems.push(`${label}: must be blue`); };
+    const plain = async (id, label) => { if (lch(await bg(id)).C >= 0.05) problems.push(`${label}: must not be blue`); };
+    await blue('field', ':has() on an ancestor');
+    await blue('after', ':has() on an earlier sibling');
+    await blue('no-bad', ':not(:has()) before the change');
+    await page.evaluate(() => {
+      for (const id of ['message-2', 'message-3']) document.getElementById(id).classList.add('bad');
+      document.getElementById('dialog').classList.add('open');
+    });
+    await settle();
+    await plain('no-bad', ':not(:has())');
+    await blue('before', ':has(+ …)');
+    await blue('panel', 'body:has() with a descendant');
+
+    // The same card, visited again and again inside a wrapper that stays hovered
+    const restingCard = await bg('card');
+    for (const visit of [1, 2, 3]) {
+      await page.hover('#card');
+      await page.clickSelector('#card');
+      await settle();
+      await page.hover('#elsewhere');
+      await settle();
+      await same('card', restingCard, `Clicked and left, visit ${visit}`);
+    }
+    // Read while pressed, then released outside
+    await page.hover('#card-2');
+    await page.mouse('mousePressed', '#card-2');
+    await page.evaluate(() => document.getElementById('card-2').classList.add('on'));
+    await settle();
+    await page.hover('#elsewhere');
+    await page.mouse('mouseReleased', '#elsewhere');
+    await settle();
+    await same('card-2', restingCard, 'Pressed, then released elsewhere');
+    // A moved element gets no event of its own when it slips away from the pointer
+    await page.hover('#card-2');
+    await page.evaluate(() => { document.getElementById('card-2').classList.remove('on'); });
+    await settle();
+    await page.evaluate(() => document.body.append(document.getElementById('card-2')));
+    await page.hover('#elsewhere');
+    await settle();
+    await same('card-2', restingCard, 'Moved while hovered');
+
+    // Switches: animated by the page, driven by variables, and set by script without any `change`
+    const fading = await page.evaluate(async () => {
+      const track = document.getElementById('fade');
+      const color = () => getComputedStyle(track).backgroundColor;
+      document.getElementById('toggle').click();
+      await new Promise((r) => setTimeout(r, 150));
+      const middle = color();
+      await new Promise((r) => setTimeout(r, 500));
+      return { middle, end: color() };
+    });
+    if (fading.middle === fading.end) problems.push('A switch must keep its own color animation');
+    await page.evaluate(() => document.getElementById('vars').click());
+    await settle();
+    await blue('knob', 'Switch colored by a variable');
+    await page.evaluate(() => {
+      document.getElementById('elsewhere').onclick = () => { document.getElementById('vars').checked = false; };
+    });
+    await page.clickSelector('#elsewhere');
+    await settle();
+    await same('knob', 'knob-off', 'Unchecked by script during a click');
+    const writes = await page.evaluate(async () => {
+      let count = 0;
+      const observer = new MutationObserver((records) => { count += records.length; });
+      observer.observe(document.body, { subtree: true, childList: true, attributes: true });
+      document.getElementById('panel').click();
+      await new Promise((r) => setTimeout(r, 100));
+      observer.disconnect();
+      return count;
+    });
+    if (writes > 0) problems.push(`A click that changes no control must not repaint, saw ${writes} writes`);
+
+    const icon = await page.evaluate(() => Array.from(document.querySelectorAll('#icon path'), (el) => getComputedStyle(el).fill));
+    if (Math.abs(lch(icon[0]).L - lch(icon[1]).L) < 0.06) problems.push(`Two-tone icon merged: ${icon}`);
 
     const restingNested = await bg('nested');
     await page.hover('#nested');
@@ -1072,15 +1146,18 @@ async function verifyRestingStatesE2e(browser) {
     const copies = await page.evaluate(async () => {
       const copy = document.getElementById('painted').cloneNode(true);
       const plain = document.getElementById('ready').cloneNode(true);
-      document.body.append(Object.assign(copy, { id: 'copy' }), Object.assign(plain, { id: 'plain-copy' }));
+      const recolored = document.getElementById('painted').cloneNode(true);
+      recolored.style.backgroundColor = 'rgb(200, 0, 0)';
+      document.body.append(Object.assign(copy, { id: 'copy' }), Object.assign(plain, { id: 'plain-copy' }), Object.assign(recolored, { id: 'recolored' }));
       await new Promise((r) => setTimeout(r, 100));
       const late = Object.assign(document.getElementById('painted').cloneNode(true), { id: 'late-copy' });
       document.body.append(late);
       window.__sbDispatchMessage({ type: 'RESET_BOOST' });
-      return ['painted', 'copy', 'late-copy', 'plain-copy'].map((id) => document.getElementById(id).getAttribute('style'));
+      return ['painted', 'copy', 'late-copy', 'plain-copy'].map((id) => document.getElementById(id).getAttribute('style'))
+        .concat(document.getElementById('recolored').style.backgroundColor);
     });
     const own = 'background: rgb(255, 243, 196);';
-    if (JSON.stringify(copies) !== JSON.stringify([own, own, own, null])) problems.push(`Copies after revert: ${JSON.stringify(copies)}`);
+    if (JSON.stringify(copies) !== JSON.stringify([own, own, own, null, 'rgb(200, 0, 0)'])) problems.push(`Copies after revert: ${JSON.stringify(copies)}`);
     const marks = await page.evaluate(() => Array.from(document.querySelectorAll('*')).flatMap((el) => el.getAttributeNames().filter((name) => name.startsWith('data-sb-'))));
     if (marks.length > 0) problems.push(`Marks left after revert: ${marks.join()}`);
     assert.deepEqual(problems, []);

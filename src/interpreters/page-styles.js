@@ -6,7 +6,7 @@
 
 import { isOk, tryCatchResult } from '../foundation/result.js';
 import { selectorReach } from '../domain/selector-reach.js';
-import { STATE_PROPS, hasStateSelector, restingSelector, skipBlock, splitSelectorList } from '../domain/state-rules.js';
+import { STATE_PROPS, hasStateSelector, hostSelector, restingSelector, skipBlock, splitSelectorList, stateHead } from '../domain/state-rules.js';
 
 // Properties whose value the page may give as one `var()` in a shorthand, leaving the longhand empty
 const SHORTHANDS = Object.freeze({
@@ -95,6 +95,9 @@ export function hasReadSheet(pageStyles, sheet) {
   return Boolean(list) && !Array.from(list).some((rule) => rule.type === RULE_TYPE.IMPORT);
 }
 
+/** One selector for all; `:is()` skips those this browser cannot parse instead of rejecting the whole list. */
+export const isAnyOf = (selectors) => (selectors.length > 0 ? `:is(${selectors.join(', ')})` : '');
+
 function nestSelector(selector, parent) {
   if (!parent) return selector;
   return selector.includes('&') ? selector.replace(/&/g, `:is(${parent})`) : `:is(${parent}) ${selector}`;
@@ -137,20 +140,25 @@ export const restingTargets = (selectorList) =>
     // `.a > ::before` belongs to any child of `.a`
     .map((selector) => (/(^|[\s>+~])$/.test(selector) ? `${selector}*` : selector));
 
-/** What rules with `:checked` paint, whether or not the control is checked right now. */
-const checkableTargets = (selectorList) =>
+const HAS_CHECKED_RE = /:checked(?![\w-])/;
+// What the copied state rules cannot express: they only carry plain colors
+const PICTURE_RE = /^(?:background-image|box-shadow):(?!\s*(?:none|initial)?\s*$)/;
+
+/** Each selector of a list that needs a state to match, as `{ selector, head }` (see `stateHead`). */
+const stateTargets = (selectorList) =>
   splitSelectorList(selectorList)
-    .filter((selector) => /:checked(?![\w-])/.test(selector))
-    .map((selector) =>
-      withoutNegatedStates(selector).replace(/(^|.):checked(?![\w-])/g, (_, before) => (/[\w\-)\]*]/.test(before) ? before : `${before}*`))
-    );
+    .filter((selector) => HAS_CHECKED_RE.test(selector) || hasStateSelector(withoutNegatedStates(selector)))
+    .map(hostSelector)
+    .filter(hasStateSelector)
+    .map((selector) => ({ selector: /[\s>+~]$/.test(selector) ? `${selector} *` : selector, head: stateHead(selector) }));
 
 export function readPageStyles(doc) {
   const rules = [];
   const colorRules = new Map();
   const rulesByMedia = new Map();
   const containerRules = [];
-  const checkableRules = [];
+  const stateRules = [];
+  const toggleSelectors = [];
   const reachByToken = new Map();
   const pseudoHosts = new Set();
   let opaque = false;
@@ -164,7 +172,7 @@ export function readPageStyles(doc) {
       reach.setsVars = reach.setsVars || setsVars;
       if (within) (reach.within ||= new Set()).add(within);
       if (beside) (reach.beside ||= new Set()).add(beside);
-      if (above) (reach.above ||= new Set()).add(above);
+      if (above) (reach.above ||= new Map()).set(Object.values(above).join('\n'), above);
     }
   }
 
@@ -202,8 +210,11 @@ export function readPageStyles(doc) {
         if (colors.length > 0 || content) {
           const isInherited = setsColorVars || Boolean(declarations.color);
           addColorRule([...conditions, selector, ...colors, content].join('\n'), { selector, isInherited }, conditions);
-          const checkable = checkableTargets(selector);
-          if (checkable.length > 0) checkableRules.push({ selector: checkable.join(', '), isInherited });
+          for (const target of stateTargets(selector)) {
+            stateRules.push({ ...target, isInherited });
+            const isCopied = !setsColorVars && !colors.some((color) => PICTURE_RE.test(color));
+            if (!isCopied && HAS_CHECKED_RE.test(target.selector)) toggleSelectors.push(target.selector);
+          }
         }
         if (Object.keys(declarations).length > 0) rules.push({ selector, declarations, conditions, localVars });
         if (rule.cssRules && rule.cssRules.length > 0) readRules(rule.cssRules, conditions, selector);
@@ -231,7 +242,6 @@ export function readPageStyles(doc) {
 
   const sheets = new Set(pageSheets(doc));
   for (const sheet of sheets) readSheet(sheet, []);
-  // `:is()` skips selectors this browser cannot parse instead of rejecting the whole list
-  const pseudoHostSelector = pseudoHosts.size > 0 ? `:is(${Array.from(pseudoHosts).join(', ')})` : '';
-  return Object.freeze({ sheets, rules, colorRules, rulesByMedia, containerRules, checkableRules, reachByToken, pseudoHostSelector, opaque, version: pageStylesVersion(doc) });
+  const pseudoHostSelector = isAnyOf(Array.from(pseudoHosts));
+  return Object.freeze({ sheets, rules, colorRules, rulesByMedia, containerRules, stateRules, toggleSelector: isAnyOf(toggleSelectors), reachByToken, pseudoHostSelector, opaque, version: pageStylesVersion(doc) });
 }

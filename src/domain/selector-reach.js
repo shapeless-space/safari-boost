@@ -3,7 +3,7 @@
  * changes, so that a change repaints those elements instead of everything below the changed one.
  */
 
-import { restingSelector, skipBlock } from './state-rules.js';
+import { restingSelector, skipBlock, splitSelectorList } from './state-rules.js';
 
 const TOKEN_RE =
   /\.((?:[\w-]|\\.|[^\x00-\x7f])+)|\[\s*([\w-]+)|:(disabled|enabled|read-only|read-write|required|optional)(?![\w-])/g;
@@ -45,17 +45,16 @@ function splitCompounds(selector) {
   return compounds.map(({ combinator, text }) => ({ combinator, text: text || '*' }));
 }
 
-/** Separates `.x:not(.y):has(.z)` into the plain part `.x`, the arguments `['.y']` and the `:has()` arguments `['.z']`. */
+/** Separates `.x:not(.y)` into the plain part `.x` and the arguments `['.y']`. */
 function splitArguments(compound) {
   const args = [];
-  const inside = [];
   let plain = '';
   let i = 0;
   while (i < compound.length) {
     const ch = compound[i];
     if (ch === '(') {
       const end = skipBlock(compound, i);
-      (/:has$/.test(plain) ? inside : args).push(compound.slice(i + 1, end - 1));
+      args.push(compound.slice(i + 1, end - 1));
       plain = plain.replace(/::?[\w-]+$/, '');
       i = end;
     } else {
@@ -64,7 +63,39 @@ function splitArguments(compound) {
       i = end;
     }
   }
-  return { plain: plain || '*', args, inside };
+  return { plain: plain || '*', args };
+}
+
+/**
+ * Takes every `:has()` out of a compound, also out of `:not(:has(.x))`. `outside` is the compound
+ * without them, `inside` holds their arguments, and `holder` matches every element that could have
+ * them, so it leaves out a `:not()` that contained one.
+ */
+function takeHas(compound) {
+  const inside = [];
+  let outside = '';
+  let holder = '';
+  let i = 0;
+  while (i < compound.length) {
+    const [name] = /^:(?:has|not|is|where)(?=\()/.exec(compound.slice(i, i + 7)) || [];
+    const end = name ? skipBlock(compound, i + name.length) : 0;
+    const arg = name ? compound.slice(i + name.length + 1, end - 1) : '';
+    if (name === ':has') inside.push(...splitSelectorList(arg));
+    else if (name && arg.includes(':has(')) {
+      const nested = takeHas(arg);
+      inside.push(...nested.inside);
+      if (nested.outside.trim()) outside += `${name}(${nested.outside})`;
+      if (name !== ':not' && nested.holder.trim()) holder += `${name}(${nested.holder})`;
+    } else {
+      const text = compound.slice(i, name ? end : compound[i] === '\\' ? i + 2 : i + 1);
+      outside += text;
+      holder += text;
+      i += text.length;
+      continue;
+    }
+    i = end;
+  }
+  return { outside, inside, holder: holder || '*' };
 }
 
 const joinCompounds = (compounds) =>
@@ -73,25 +104,31 @@ const joinCompounds = (compounds) =>
 /**
  * For each class and attribute in one selector (not a list): `self` when the changed element can be
  * the match, `within` selects matches below it, `beside` selects matches among and below its siblings,
- * `above` selects ancestors that are the match or contain it (`.above:has(.changed)`).
+ * and `above` describes matches of `:has()`, which are found from a holder around the changed element:
+ * `{ holder, isSibling, within, beside }`, where `isSibling` also allows holders before it, and
+ * `within` or `beside` select the matches from the holder when it is not the match itself.
  */
 export function selectorReach(selector) {
   const compounds = splitCompounds(restingSelector(selector));
   return compounds.flatMap(({ text }, i) => {
-    const { plain, args, inside } = splitArguments(text);
+    const { outside, inside, holder } = takeHas(text);
+    const { plain, args } = splitArguments(outside);
     const rest = compounds.slice(i + 1);
+    const target = rest.length > 0 ? joinCompounds(rest) : null;
+    const isBeside = target !== null && '+~'.includes(rest[0].combinator);
+    const within = isBeside ? null : target;
+    const beside = isBeside ? target : null;
     const holders = inside.flatMap((arg) =>
-      tokensIn(arg).map((token) => ({ token, self: false, within: null, beside: null, above: plain }))
-    );
-    if (rest.length > 0) {
-      const target = joinCompounds(rest);
-      const isBeside = '+~'.includes(rest[0].combinator);
-      const around = [plain, ...args].flatMap(tokensIn).map((token) => ({
+      tokensIn(arg).map((token) => ({
         token,
         self: false,
-        within: isBeside ? null : target,
-        beside: isBeside ? target : null,
-      }));
+        within: null,
+        beside: null,
+        above: { holder, isSibling: /^\s*[+~]/.test(arg), within, beside },
+      }))
+    );
+    if (target !== null) {
+      const around = [plain, ...args].flatMap(tokensIn).map((token) => ({ token, self: false, within, beside }));
       return [...around, ...holders];
     }
     const direct = tokensIn(plain).map((token) => ({ token, self: true, within: null, beside: null }));

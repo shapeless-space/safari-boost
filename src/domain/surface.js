@@ -217,9 +217,10 @@ const SHADE_STEP_L = 0.09;
 /**
  * SVG fill or stroke. Legible paint is kept; paint lost against the backdrop is remapped like text,
  * unless that would merge it with another paint (`artworkPaints`) of the same drawing. Several lost
- * paints keep their order from light to dark.
+ * paints step down from light to dark. Paint in the text color (`textColor`) keeps the painted text
+ * color, so the others step down from there.
  */
-export function decideVectorPaint(cssPaint, effectiveBgColor, theme, artworkPaints = []) {
+export function decideVectorPaint(cssPaint, effectiveBgColor, theme, artworkPaints = [], textColor = null) {
   const parsed = parseCssColor(cssPaint);
   if (!isOk(parsed) || parsed.value.a <= 0.01) return SurfaceDecision.Preserve();
   const bg = effectiveBgColor || theme.colors.bg0;
@@ -234,13 +235,16 @@ export function decideVectorPaint(cssPaint, effectiveBgColor, theme, artworkPain
   const lostShades = others.filter((other) => isLost(other) && contrastRatio(other.rgba, parsed.value) >= 1.1);
 
   let color = inkOf(cssPaint);
-  if (lostShades.length > 0) {
+  if (lostShades.length > 0 && cssPaint !== textColor) {
     // Text tiers give a mid gray less light than black, so every shade steps down from one shared top
     const ink = toOklch(color);
-    const topL = Math.max(ink.L, ...lostShades.map(({ css }) => toOklch(inkOf(css)).L));
+    const usesTextColor = lostShades.some(({ css }) => css === textColor);
+    const topL = usesTextColor
+      ? toOklch(inkOf(textColor)).L
+      : Math.max(ink.L, ...lostShades.map(({ css }) => toOklch(inkOf(css)).L));
     const sourceL = toOklch(parsed.value).L;
-    const lighterCount = lostShades.filter(({ rgba }) => toOklch(rgba).L > sourceL).length;
-    const shade = toRgba(Color.Oklch(Math.max(topL - lighterCount * SHADE_STEP_L, 0), ink.C, ink.h, color.a));
+    const aheadCount = lostShades.filter(({ css, rgba }) => css === textColor || toOklch(rgba).L > sourceL).length;
+    const shade = toRgba(Color.Oklch(Math.max(topL - aheadCount * SHADE_STEP_L, 0), ink.C, ink.h, color.a));
     color = ensureContrast(shade, bg, 3);
   }
   const merges = others.some((other) => !isLost(other) && contrastRatio(color, other.rgba) < 1.5);

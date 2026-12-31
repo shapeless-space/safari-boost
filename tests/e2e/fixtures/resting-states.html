@@ -18,6 +18,22 @@
       .field { background: #ffffff; }
       .field:has(.bad) { background: #0b57d0; }
       .nested { background: #ffffff; &:hover { @media (min-width: 1px) { background: #ffe08a; } } }
+      .card { background: #ffffff; }
+      .card:hover { background: #ffe08a; }
+      .card:active { background: #0b57d0; }
+      .card.on { color: #333333; }
+      .fade { transition: background-color 0.4s; }
+      .switch { --knob: #cccccc; }
+      .switch:has(:checked) { --knob: #0b57d0; }
+      .knob { background: var(--knob); }
+      .no-bad { background: #ffffff; }
+      .no-bad:not(:has(.bad)) { background: #0b57d0; }
+      .panel { background: #ffffff; }
+      body:has(.open) .panel { background: #0b57d0; }
+      .before { background: #ffffff; }
+      .before:has(+ .bad) { background: #0b57d0; }
+      .after { background: #ffffff; }
+      .field:has(.bad) + .after { background: #0b57d0; }
       .painted { background: #ffffff; color: #111111; }
     </style>
   </head>
@@ -28,7 +44,16 @@
     <div><input id="off" type="checkbox" /><span id="track-off" class="track">Off</span></div>
     <button id="submit" class="submit" disabled>Submit</button><button id="ready" class="submit">Ready</button>
     <fieldset id="group" disabled><button id="grouped" class="submit">Grouped</button></fieldset>
-    <div id="field" class="field">Field <i id="message">message</i></div>
+    <div id="field" class="field">Field <i id="message">message</i></div><div id="after" class="after">After</div>
+    <div id="no-bad" class="no-bad">No bad <i id="message-2">message</i></div>
+    <div id="before" class="before">Before</div><i id="message-3">message</i>
+    <div id="panel" class="panel">Panel</div><i id="dialog">dialog</i>
+    <div><input id="toggle" type="checkbox" /><span id="fade" class="track fade">Fade</span></div>
+    <div class="switch"><input id="vars" type="checkbox" /><span id="knob" class="knob">Knob</span></div>
+    <div class="switch"><span id="knob-off" class="knob">Off</span></div>
+    <div id="app" style="padding: 8px"><div id="card" class="card" onclick="this.classList.toggle('on')">Card</div>
+      <div id="card-2" class="card">Card</div><p id="elsewhere">Elsewhere</p></div>
+    <svg id="icon" width="20" height="20" style="color: #222222"><path fill="currentColor" d="M0 0h9v9z" /><path fill="#444" d="M9 9h9v9z" /></svg>
     <div id="nested" class="nested">Nested</div>
     <div id="painted" class="painted" style="background: #fff3c4">Painted</div>
     <script>document.getElementById('focused').focus();</script>

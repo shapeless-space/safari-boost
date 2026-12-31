@@ -8,7 +8,7 @@ import { compileRenderPlan } from '../../src/domain/plan.js';
 import { Scope } from '../../src/domain/scope.js';
 import { amazonProfile, genericProfile } from '../../src/domain/site-profile.js';
 import { restingTargets } from '../../src/interpreters/page-styles.js';
-import { compileStateRules, expandVars, selectorSpecificity, splitSelectorList } from '../../src/domain/state-rules.js';
+import { compileStateRules, expandVars, selectorSpecificity, splitSelectorList, stateHead } from '../../src/domain/state-rules.js';
 import { selectorReach } from '../../src/domain/selector-reach.js';
 import { decideBackground, decideVectorPaint } from '../../src/domain/surface.js';
 import { createDomInterpreter } from '../../src/interpreters/dom-interpreter.js';
@@ -72,6 +72,21 @@ test('vector paint: several dark shades of one drawing stay apart and keep their
       assert.ok(toOklch(colors[i - 1]).L - toOklch(colors[i]).L > 0.06, `${shades[i - 1]} and ${shades[i]} must differ`);
     }
   }
+});
+
+test('vector paint: shades stay apart from a paint that follows the text color', () => {
+  const shades = ['rgb(34, 34, 34)', 'rgb(68, 68, 68)', 'rgb(0, 0, 0)'];
+  const inks = shades.map((shade) => toOklch(decideVectorPaint(shade, obsidian.colors.bg0, obsidian, shades, shades[0]).color).L);
+  const text = toOklch(decideVectorPaint(shades[0], obsidian.colors.bg0, obsidian, [shades[0]]).color).L;
+  assert.equal(inks[0], text, 'the text color itself is not shifted');
+  assert.ok(inks[0] - inks[1] > 0.06 && inks[1] - inks[2] > 0.06, inks.join());
+});
+
+test('state heads end at the element that must be in the state', () => {
+  assert.equal(stateHead('.a .row:hover > .cell'), '.a .row:hover');
+  assert.equal(stateHead('input.x:checked:not(.y) + b'), 'input.x:checked:not(.y)');
+  assert.equal(stateHead('.f:has(:checked) b'), null);
+  assert.equal(stateHead('.hover\\:x b'), null);
 });
 
 test('selector helpers split lists and compute CSS specificity', () => {
@@ -235,8 +250,14 @@ test('selector reach: a class or attribute only affects the elements its selecto
   assert.deepEqual(reach('input:not(:read-only)'), [['[readonly', true, null, null]]);
   assert.deepEqual(selectorReach('.f:has(.on) b'), [
     { token: '.f', self: false, within: 'b', beside: null },
-    { token: '.on', self: false, within: null, beside: null, above: '.f' },
+    { token: '.on', self: false, within: null, beside: null, above: { holder: '.f', isSibling: false, within: 'b', beside: null } },
   ]);
+  const above = (selector) => selectorReach(selector).filter((entry) => entry.above).map(({ token, above }) => [token, ...Object.values(above)]);
+  assert.deepEqual(above('.f:not(:has(.on))'), [['.on', '.f', false, null, null]]);
+  assert.deepEqual(above('.f:not(.x:has(.on))'), [['.on', '.f', false, null, null]]);
+  assert.deepEqual(above(':is(.f):has(.on, + .b)'), [['.on', ':is(.f)', false, null, null], ['.b', ':is(.f)', true, null, null]]);
+  assert.deepEqual(above('.f:has(.on) + .g'), [['.on', '.f', false, null, '.g']]);
+  assert.deepEqual(reach('.f:not(:has(.on))').filter(([token, self]) => token === '.on' && self), []);
 });
 
 /** Counts which elements have their computed style read while `work` runs. */
@@ -407,4 +428,26 @@ test('a media condition that switches re-reads the elements of its rules', () =>
   env.win.emit('(max-width: 700px)');
   env.win.flushFrames();
   assert.equal(card.style.getPropertyValue('background-color'), obsidian.hex.bg1);
+});
+
+test('a batch of class changes looks for new rules once, and the next batch looks again', () => {
+  let looks = 0;
+  const sheet = styleSheet('.on', { 'background-color': '#f5f5f5' });
+  const rules = [...sheet.cssRules];
+  const env = paintedEnv(listOf(30), { styleSheets: [{ ...sheet, get cssRules() { looks++; return rules; } }] });
+  const batch = (name) =>
+    env.doc._notify(
+      env.el.children.map((target) => {
+        const oldValue = target.getAttribute('class');
+        target.classList.add(name);
+        return { type: 'attributes', attributeName: 'class', target, oldValue };
+      })
+    );
+  env.win.flushFrames();
+  looks = 0;
+  batch('unknown');
+  assert.equal(looks, 1);
+  // A rule that script inserted is only noticed by looking again
+  rules.push(...styleSheet('.late', { 'background-color': '#eeeeee' }).cssRules);
+  assert.ok(readsDuring(env, () => { batch('late'); env.win.flushFrames(); }).includes(env.el.children[29]));
 });

@@ -20,7 +20,7 @@ import {
 } from '../domain/surface.js';
 import { attributeToken, classToken } from '../domain/selector-reach.js';
 import { READING_ATTR, STATE_VAR_PREFIX, compileStateRules, statePropsOf } from '../domain/state-rules.js';
-import { changedColorRules, hasReadSheet, pageStylesVersion, readPageStyles, restingTargets } from './page-styles.js';
+import { changedColorRules, hasReadSheet, isAnyOf, pageStylesVersion, readPageStyles, restingTargets } from './page-styles.js';
 import { PSEUDO_NAMES, STYLE_IDS, compileStateResetCss, compileStylesheets, pseudoVar } from './stylesheet.js';
 
 export const DomError = defineAdt('DomError', {
@@ -72,12 +72,13 @@ const TRANSITION_GUARD_CSS = '*, *::before, *::after { transition: none !importa
 const MAX_INLINE_REPAINTS = 30;
 const INLINE_REPAINT_WINDOW_MS = 1000;
 
-// States an element can be read in, and the event that ends each. A press can be released anywhere.
-const PASSING_STATES = Object.freeze([
-  [':hover', 'pointerleave'],
-  [':focus-within', 'focusout'],
-  [':active', 'pointerup'],
+// States that pass by themselves, and the events after which one of them, or `:checked`, may have ended
+const PASSING_STATES = Object.freeze([':hover', ':focus-within', ':active']);
+const STATE_EVENTS = Object.freeze([
+  'pointerover', 'pointerout', 'pointerup', 'pointercancel', 'dragend', 'focusin', 'focusout', 'keyup', 'change', 'reset', 'click',
 ]);
+// Options are many, and hardly ever styled by what is selected
+const STATE_HOLDERS = `:is(${PASSING_STATES.join(', ')}, :checked:not(option))`;
 
 // Attributes that usually come with a color change, for sheets we cannot read
 const STATE_ATTRS = new Set(['aria-selected', 'aria-current', 'aria-expanded', 'aria-checked']);
@@ -173,7 +174,9 @@ export function createDomInterpreter({ doc, win }) {
   let frameScheduled = false;
   let internalMutation = false;
   const restyledNodes = new Set();
-  const awaitingRest = new WeakSet();
+  const readInState = new Map();
+  let toggleMatches = new Set();
+  let mayHaveChangedStates = false;
   let inlineRepaints = new WeakMap();
   let pageStyles = null;
   let sheetsChanged = false;
@@ -278,6 +281,8 @@ export function createDomInterpreter({ doc, win }) {
     const inline = isOk(own) && own.value ? own.value : {};
     for (const prop of painted) {
       if (!TRACKED_PROPS.includes(prop) && !prop.startsWith('--sb-')) continue;
+      // Without `!important` the page has written its own value since
+      if (el.style.getPropertyPriority(prop) !== 'important') continue;
       const [value, priority] = Array.isArray(inline[prop]) ? inline[prop] : [];
       restoreProp(el, prop, TRACKED_PROPS.includes(prop) ? { value, priority } : null);
     }
@@ -370,6 +375,7 @@ export function createDomInterpreter({ doc, win }) {
   }
 
   function releaseElement(el) {
+    readInState.delete(el);
     const rec = snapshots.get(el);
     if (!rec) return;
     for (const cssProp of Array.from(rec.applied.keys())) clearPaint(el, rec, cssProp);
@@ -380,6 +386,8 @@ export function createDomInterpreter({ doc, win }) {
   function releaseAll() {
     for (const el of Array.from(mappedElements)) releaseElement(el);
     snapshots = new WeakMap();
+    readInState.clear();
+    toggleMatches = new Set();
   }
 
   function inheritedBgColor(el) {
@@ -409,7 +417,7 @@ export function createDomInterpreter({ doc, win }) {
   function interpretVector(el, rec, bgColor) {
     for (const prop of ['fill', 'stroke']) {
       const paint = rec.computed[prop];
-      const decision = decideVectorPaint(paint, bgColor, activeTheme, paintsOfArtwork(el));
+      const decision = decideVectorPaint(paint, bgColor, activeTheme, paintsOfArtwork(el), rec.computed.color);
       // Paint that matches the text color follows it, including on hover
       if (decision._tag === 'RemapSolid' && paint === rec.computed.color) applyPaint(el, rec, prop, 'currentcolor');
       else interpretDecision(el, rec, prop, decision);
@@ -558,6 +566,7 @@ export function createDomInterpreter({ doc, win }) {
     stylesReadAt = Date.now();
     pageStyles = readPageStyles(doc);
     stateProps = statePropsOf(pageStyles.rules);
+    toggleMatches = matchToggles();
     watchMedia();
   }
 
@@ -655,36 +664,78 @@ export function createDomInterpreter({ doc, win }) {
     upsertStyle(doc, STYLE_IDS.state, css);
   }
 
-  /**
-   * An element read in a passing state was read in that state's colors; reads it again once it ends.
-   * The state can also be an ancestor's, as in `.row:hover .cell`.
-   */
-  function rereadAtRest(el) {
-    if (awaitingRest.has(el) || !isPaintable(el)) return;
-    const endings = PASSING_STATES.flatMap(([state, event]) => {
-      const holder = el.closest(state);
-      return holder && isPaintable(holder) ? [[state === ':active' ? doc : holder, event]] : [];
-    });
-    if (endings.length === 0) return;
-    awaitingRest.add(el);
-    const onRest = () => {
-      endings.forEach(([target, event]) => target.removeEventListener(event, onRest));
-      awaitingRest.delete(el);
-      queue(restyledNodes, el);
+  /** The page's state rules that are on for some element right now, out of possibly thousands. */
+  function liveStateRules() {
+    const holders = [doc.documentElement, ...doc.documentElement.querySelectorAll(STATE_HOLDERS)];
+    const findOn = (rules) => {
+      const heads = isAnyOf(rules.map(({ head }) => head));
+      if (!heads || !holders.some((el) => el.matches(heads))) return [];
+      const middle = rules.length >> 1;
+      return middle === 0 ? rules : [...findOn(rules.slice(0, middle)), ...findOn(rules.slice(middle))];
     };
-    endings.forEach(([target, event]) => target.addEventListener(event, onRest));
+    return [...pageStyles.stateRules.filter(({ head }) => !head), ...findOn(pageStyles.stateRules.filter(({ head }) => head))];
   }
 
-  /** After reading these subtrees, large elements inside them are not worth reading again. */
-  function rereadSubtreesAtRest(roots) {
-    if (stateProps.size === 0 && !pageStyles.opaque) return;
-    const states = PASSING_STATES.map(([state]) => state).join(', ');
+  /**
+   * Elements read while a state rule was on were read in that state's colors. Remembers those just
+   * read below `roots`, with the selectors that matched, to read them again once one stops matching.
+   */
+  function noteReadStates(roots) {
+    const { stateRules, toggleSelector, opaque } = pageStyles;
+    const remember = (el, held) => {
+      if (held.length > 0) readInState.set(el, new Set([...(readInState.get(el) || []), ...held]));
+    };
+    const live = stateRules.length > 0 ? liveStateRules() : [];
+    const isLive = isAnyOf(live.map(({ selector }) => selector));
     for (const root of roots) {
-      rereadAtRest(root);
-      for (const el of root.querySelectorAll(states)) {
-        if (el.getElementsByTagName('*').length < MAX_GUESSED_ELEMENTS) rereadAtRest(el);
+      // What is on above the root can reach it by inheritance
+      const inherited = live.filter(({ isInherited }) => isInherited).map(({ selector }) => `:is(${selector})`);
+      if (root.parentElement) remember(root, inherited.filter((on) => root.parentElement.closest(on)).map((on) => `${on} *`));
+      for (const el of isLive ? [root, ...root.querySelectorAll(isLive)] : []) {
+        // The root and body are not painted themselves; only what they pass on matters
+        remember(el, (isPaintable(el) ? live : live.filter(({ isInherited }) => isInherited)).map(({ selector }) => `:is(${selector})`).filter((on) => el.matches(on)));
+      }
+      // Rules we cannot read may color any state; large elements are not worth reading again for that
+      for (const el of opaque ? [root, ...root.querySelectorAll(isAnyOf(PASSING_STATES))] : []) {
+        if (isPaintable(el) && el.getElementsByTagName('*').length < MAX_GUESSED_ELEMENTS) {
+          remember(el, PASSING_STATES.filter((state) => el.matches(state)));
+        }
+      }
+      for (const el of toggleSelector ? [root, ...root.querySelectorAll(toggleSelector)] : []) {
+        if (el.matches(toggleSelector)) toggleMatches.add(el);
       }
     }
+  }
+
+  /** The elements to read again because a state they were read in has ended. */
+  function takeEndedStates() {
+    const ended = Array.from(readInState).filter(([el, held]) => !el.isConnected || !Array.from(held).every((on) => el.matches(on)));
+    ended.forEach(([el]) => readInState.delete(el));
+    return ended.map(([el]) => el);
+  }
+
+  const matchToggles = () => {
+    const { toggleSelector } = pageStyles;
+    if (!toggleSelector) return new Set();
+    const html = doc.documentElement;
+    return new Set([...(html.matches(toggleSelector) ? [html] : []), ...html.querySelectorAll(toggleSelector)]);
+  };
+
+  /** The elements that a control turned on or off through a `:checked` rule our state rules cannot copy. */
+  function takeToggled() {
+    const before = toggleMatches;
+    toggleMatches = matchToggles();
+    const changed = [
+      ...Array.from(before).filter((el) => !toggleMatches.has(el)),
+      ...Array.from(toggleMatches).filter((el) => !before.has(el)),
+    ];
+    return changed.some((el) => el === doc.documentElement || el === doc.body) ? [doc.body] : changed;
+  }
+
+  function onStateEvent() {
+    if (!activeTheme || !pageStyles || (readInState.size === 0 && !pageStyles.toggleSelector)) return;
+    mayHaveChangedStates = true;
+    scheduleFlush();
   }
 
   function queue(set, node) {
@@ -736,6 +787,8 @@ export function createDomInterpreter({ doc, win }) {
         rootRepairedAt = Date.now();
         paintSheetsAndRoot(activeTheme, activeProfile, activeCustomCss);
       }
+      if (mayHaveChangedStates && doc.body) recolored.push(...takeEndedStates(), ...takeToggled());
+      mayHaveChangedStates = false;
       const changedRules = switchedRules.splice(0);
       if (rereadStyles) changedRules.push(...rereadPageStyles());
       recolored.push(...limitFullRereads(elementsRecoloredBy(changedRules)));
@@ -749,7 +802,7 @@ export function createDomInterpreter({ doc, win }) {
         // Commit the painted colors before transitions come back, or they would animate from the old ones
         if (roots.length > 0 && doc.body) void doc.body.offsetHeight;
       });
-      rereadSubtreesAtRest(roots);
+      if (roots.length > 0) noteReadStates(roots);
       // Styles written by script often follow the elements they are for
       if (roots.length > 0) queueStyleCheck(PAGE_STYLES_REFRESH_MS);
       if (rereadStyles || mustRepairRoot || (mayReread && added.length > 0 && hasUnsampledStates)) {
@@ -784,6 +837,18 @@ export function createDomInterpreter({ doc, win }) {
     return false;
   }
 
+  /** The elements around `el` that a `:has()` in their selector could be looking at it from. */
+  function holdersAround(el, { holder, isSibling }) {
+    const found = [];
+    for (let up = el; up; up = up.parentElement) {
+      if (up !== el && up.matches(`:is(${holder})`)) found.push(up);
+      for (let near = isSibling && up.previousElementSibling; near; near = near.previousElementSibling) {
+        if (near.matches(`:is(${holder})`)) found.push(near);
+      }
+    }
+    return found;
+  }
+
   /** The elements whose page colors can differ now that `el` gained or lost these classes or attributes. */
   function reachedBy(el, tokens) {
     const scope = el === doc.documentElement ? doc.body : el;
@@ -798,11 +863,11 @@ export function createDomInterpreter({ doc, win }) {
       }
       // Painting an element covers everything below it
       if (within && !reached.includes(el)) reached.push(...scope.querySelectorAll(within));
-      if (reach.above) {
-        const above = `:is(${Array.from(reach.above).join(', ')})`;
-        for (let up = el.parentElement; up; up = up.parentElement) {
-          if (!up.matches(above)) continue;
-          if (isPaintable(up)) reached.push(up);
+      for (const above of reach.above ? reach.above.values() : []) {
+        for (const holder of holdersAround(el, above)) {
+          const start = above.beside ? holder.parentElement : holder;
+          if (above.within || above.beside) reached.push(...(start ? start.querySelectorAll(`:is(${above.within || above.beside})`) : []));
+          else if (isPaintable(holder)) reached.push(holder);
           else if (reach.setsVars) return [doc.body];
         }
       }
@@ -898,8 +963,8 @@ export function createDomInterpreter({ doc, win }) {
       win.observeEvents(['load'], onLoad),
       win.observeEvents(['resize'], onResize),
       win.observeEvents(['pointerup', 'keyup'], () => queueStyleCheck(INPUT_CHECK_MS)),
-      // Checking a control changes no attribute; scripts mostly do it while handling a click
-      win.observeEvents(['change', 'reset', 'click'], () => switchRules(pageStyles ? pageStyles.checkableRules : [])),
+      // Read in the next frame, when the states have settled and a click handler has checked its controls
+      win.observeEvents(STATE_EVENTS, onStateEvent),
     ];
   }
 
@@ -960,7 +1025,7 @@ export function createDomInterpreter({ doc, win }) {
       // Commit the painted styles before transitions come back, or they would animate from the old ones
       void doc.body.offsetHeight;
     });
-    if (doc.body) rereadSubtreesAtRest([doc.body]);
+    if (doc.body) noteReadStates([doc.body]);
   }
 
   function revertAll() {

@@ -39,12 +39,13 @@ const isState = (token) => token[0] === ':';
 // Escapes are matched first, so the colon in a class like `.a\\:hover` is not taken for a state
 export const hasStateSelector = (selector) => (selector.match(STATE_RE) || []).some(isState);
 
+/** The selector of the element that a pseudo-element belongs to. */
+export const hostSelector = (selector) =>
+  selector.replace(/(^|[^\\])::?(?:before|after|first-line|first-letter|placeholder|marker)\b.*$/, '$1').trim();
+
 /** The selector without its states and pseudo-element: what it matches when nobody interacts. */
 export const restingSelector = (selector) =>
-  selector
-    .replace(STATE_RE, (token) => (isState(token) ? '' : token))
-    .replace(/(^|[^\\])::?(?:before|after|first-line|first-letter|placeholder|marker)\b.*$/, '$1')
-    .trim();
+  hostSelector(selector.replace(STATE_RE, (token) => (isState(token) ? '' : token)));
 
 /** Properties that painted elements must let state rules override. */
 export function statePropsOf(rules) {
@@ -69,6 +70,26 @@ export function skipBlock(text, open) {
     else if ((ch === ')' || ch === ']') && --depth === 0) return i + 1;
   }
   return text.length;
+}
+
+/**
+ * The start of a selector up to the element that must be in a state, as `.row:hover` in
+ * `.row:hover .cell`; null when the state only occurs inside brackets.
+ */
+export function stateHead(selector) {
+  let isFound = false;
+  let i = 0;
+  while (i < selector.length) {
+    const ch = selector[i];
+    if (isFound && /[\s>+~]/.test(ch)) return selector.slice(0, i);
+    if (ch === '\\') i += 2;
+    else if (ch === '(' || ch === '[') i = skipBlock(selector, i);
+    else {
+      isFound = isFound || (ch === ':' && selector.slice(i).search(STATE_RE) === 0);
+      i++;
+    }
+  }
+  return isFound ? selector : null;
 }
 
 export function splitSelectorList(selectorList) {
