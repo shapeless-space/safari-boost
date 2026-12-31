@@ -1186,11 +1186,15 @@ async function verifyRestingStatesE2e(browser) {
     await blue('deep-item', 'Nested rules below :has()');
 
     await page.evaluate(() => {
-      document.head.append(Object.assign(document.createElement('style'), { textContent: '.late-hover { outline: 2px solid #cccccc }' }));
+      document.head.append(Object.assign(document.createElement('style'), { textContent: '.late-hover, .late { outline: 2px solid #cccccc }' }));
     });
     await settle();
     await page.evaluate(() => {
       document.head.append(Object.assign(document.createElement('style'), { textContent: '.late-hover:hover { outline-color: #0b57d0 }' }));
+      // The page's own write in the same moment must win, also after we leave
+      document.getElementById('newly').style.outlineColor = 'rgb(200, 0, 0)';
+      document.getElementById('newly').style.outlineColor = '';
+      document.getElementById('late').style.outline = '2px solid rgb(200, 0, 0)';
     });
     await settle(300);
     const outline = () => page.evaluate(() => getComputedStyle(document.getElementById('newly')).outlineColor);
@@ -1233,10 +1237,10 @@ async function verifyRestingStatesE2e(browser) {
       document.body.append(late);
       window.__sbDispatchMessage({ type: 'RESET_BOOST' });
       return ['painted', 'copy', 'late-copy', 'plain-copy'].map((id) => document.getElementById(id).getAttribute('style'))
-        .concat(document.getElementById('recolored').style.backgroundColor);
+        .concat(document.getElementById('recolored').style.backgroundColor, document.getElementById('late').style.outlineColor);
     });
     const own = 'background: rgb(255, 243, 196);';
-    if (JSON.stringify(copies) !== JSON.stringify([own, own, own, null, 'rgb(200, 0, 0)'])) problems.push(`Copies after revert: ${JSON.stringify(copies)}`);
+    if (JSON.stringify(copies) !== JSON.stringify([own, own, own, null, 'rgb(200, 0, 0)', 'rgb(200, 0, 0)'])) problems.push(`Copies after revert: ${JSON.stringify(copies)}`);
     const marks = await page.evaluate(() => Array.from(document.querySelectorAll('*')).flatMap((el) => el.getAttributeNames().filter((name) => name.startsWith('data-sb-'))));
     if (marks.length > 0) problems.push(`Marks left after revert: ${marks.join()}`);
     assert.deepEqual(problems, []);

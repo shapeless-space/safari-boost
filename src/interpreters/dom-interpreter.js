@@ -376,7 +376,11 @@ export function createDomInterpreter({ doc, win }) {
     if (props.length === 0) return;
     for (const el of mappedElements) {
       const rec = snapshots.get(el);
-      const fixed = props.filter((prop) => rec.applied.has(prop));
+      const fixed = props.filter((prop) => {
+        const paint = rec.applied.get(prop);
+        // A differing value is the page's own, written since; `var(` means that it reacts already
+        return paint && !paint.startsWith('var(') && el.style.getPropertyValue(prop) === paint;
+      });
       for (const prop of fixed) applyPaint(el, rec, prop, withState(rec, prop, rec.applied.get(prop)));
       if (fixed.length > 0) syncMapped(el, rec);
     }

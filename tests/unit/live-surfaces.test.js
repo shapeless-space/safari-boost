@@ -406,6 +406,33 @@ test('a stylesheet that loads after painting re-reads only the elements its colo
   assert.equal(card.style.getPropertyValue('background-color'), '', 'leaving rules are undone');
 });
 
+test('the first late hover rule makes paint react, but never over a color the page has just written', () => {
+  const env = paintedEnv((d) => {
+    const list = d.createElement('div');
+    for (let i = 0; i < 3; i++) list.appendChild(d.createElement('p', { backgroundColor: '#eeeeee' }));
+    return list;
+  });
+  const [kept, written, cleared] = env.el.children;
+  const paint = kept.style.getPropertyValue('background-color');
+  assert.notEqual(paint, '');
+  const write = (el, change) => {
+    const oldValue = el.getAttribute('style');
+    change();
+    env.doc._notify([{ type: 'attributes', attributeName: 'style', target: el, oldValue }]);
+  };
+  write(written, () => { written.style.setProperty('background-color', '#198754'); });
+  write(cleared, () => { cleared.style.removeProperty('background-color'); });
+  loadSheet(env, [styleSheet('.x:hover', { 'background-color': '#ffe08a' })]);
+  assert.equal(kept.style.getPropertyValue('background-color'), `var(--sb-s-background-color, ${paint})`);
+  // Losing and regaining the rule must not wrap the paint again
+  loadSheet(env, []);
+  loadSheet(env, [styleSheet('.x:hover', { 'background-color': '#ffe08a' })]);
+  assert.equal(kept.style.getPropertyValue('background-color').split('var(').length, 2);
+  env.revert();
+  assert.equal(written.style.getPropertyValue('background-color'), '#198754');
+  assert.equal(cleared.getAttribute('style'), null);
+});
+
 test('a late sheet that scripts may not read, or that recolors the root, re-reads the page', () => {
   for (const sheet of [{ ownerNode: null, href: 'https://cdn.net/a.css', cssRules: null }, styleSheet('html', { '--bg': '#000' }), styleSheet('body', { color: '#222' })]) {
     const env = paintedEnv(listOf(20));
