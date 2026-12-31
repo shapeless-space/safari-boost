@@ -63,6 +63,17 @@ test('vector paint: dark icons become visible, legible paint is kept, two-tone a
   assert.equal(decideVectorPaint('rgb(0, 0, 0)', bg, obsidian, ['rgb(0, 0, 0)', 'rgb(255, 255, 255)'])._tag, 'Preserve');
 });
 
+test('vector paint: several dark shades of one drawing stay apart and keep their order', () => {
+  const midnight = themeFor('midnight', Polarity.Dark()).theme;
+  for (const [theme, shades] of [[midnight, ['#3a3560', '#1f1d3a']], [obsidian, ['#444444', '#222222', '#000000']]]) {
+    const colors = shades.map((shade) => decideVectorPaint(shade, theme.colors.bg0, theme, shades).color);
+    for (const color of colors) assert.ok(contrastRatio(color, theme.colors.bg0) >= 3);
+    for (let i = 1; i < colors.length; i++) {
+      assert.ok(toOklch(colors[i - 1]).L - toOklch(colors[i]).L > 0.06, `${shades[i - 1]} and ${shades[i]} must differ`);
+    }
+  }
+});
+
 test('selector helpers split lists and compute CSS specificity', () => {
   assert.deepEqual(splitSelectorList('a:is(.x, .y):hover, [title="a,b"] b'), ['a:is(.x, .y):hover', '[title="a,b"] b']);
   const [low, mid, high] = ['a:hover', '.nav .btn', '#main a'].map(selectorSpecificity);
@@ -219,6 +230,13 @@ test('selector reach: a class or attribute only affects the elements its selecto
   assert.deepEqual(reach(':is(.dark) .x')[0], ['.dark', false, '.x', null]);
   assert.deepEqual(reach('.dark\\:bg:is(.dark *)'), [['.dark:bg', true, null, null], ['.dark', true, '.dark\\:bg', null]]);
   assert.deepEqual(reach('.x:not(.off)')[1], ['.off', true, null, null]);
+  // Pseudo-classes that follow an attribute, and matches that sit above the changed element
+  assert.deepEqual(reach('button:disabled'), [['[disabled', true, null, null]]);
+  assert.deepEqual(reach('input:not(:read-only)'), [['[readonly', true, null, null]]);
+  assert.deepEqual(selectorReach('.f:has(.on) b'), [
+    { token: '.f', self: false, within: 'b', beside: null },
+    { token: '.on', self: false, within: null, beside: null, above: '.f' },
+  ]);
 });
 
 /** Counts which elements have their computed style read while `work` runs. */

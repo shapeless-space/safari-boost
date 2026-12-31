@@ -37,6 +37,8 @@ src/foundation/  ──▶  src/domain/  ──▶  src/interpreters/  ──▶
    - Check **SiteTint** and allow access on `amazon.com` or **All Websites**.
    - *(For unsigned local builds, enable **Safari → Settings → Advanced → Show features for web developers** and check **Develop → Allow Unsigned Extensions**.)*
 
+**Upgrading from Safari Boost:** Safari treats SiteTint as a new extension, so it starts with no saved sites. Before you remove Safari Boost, open its **Sites** tab and choose **Export JSON**. Then choose **Import JSON** in SiteTint.
+
 ---
 
 ## Development & Automatic Verification

@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Resting states</title>
+    <style>
+      body { margin: 0; padding: 16px; background: #ffffff; color: #111111; }
+      button { border: 0; padding: 6px; background: #ffffff; color: #111111; }
+      button:focus { background: #ffe08a; }
+      .row { padding: 6px; }
+      .row:hover .cell { background: #ffe08a; }
+      .cell { display: inline-block; width: 90px; background: #ffffff; }
+      .cell.on { color: #333333; }
+      input:checked + .track { background: #2196f3; }
+      .track { background: #cccccc; }
+      .submit { background: #0b57d0; color: #ffffff; }
+      .submit:disabled { background: #eeeeee; color: #777777; }
+      .field { background: #ffffff; }
+      .field:has(.bad) { background: #0b57d0; }
+      .nested { background: #ffffff; &:hover { @media (min-width: 1px) { background: #ffe08a; } } }
+      .painted { background: #ffffff; color: #111111; }
+    </style>
+  </head>
+  <body>
+    <button id="focused">Focused</button><button id="unfocused">Unfocused</button>
+    <div id="row" class="row"><span id="under" class="cell">Under</span><span id="cell" class="cell">Cell</span></div>
+    <div><input id="on" type="checkbox" checked /><span id="track-on" class="track">On</span></div>
+    <div><input id="off" type="checkbox" /><span id="track-off" class="track">Off</span></div>
+    <button id="submit" class="submit" disabled>Submit</button><button id="ready" class="submit">Ready</button>
+    <fieldset id="group" disabled><button id="grouped" class="submit">Grouped</button></fieldset>
+    <div id="field" class="field">Field <i id="message">message</i></div>
+    <div id="nested" class="nested">Nested</div>
+    <div id="painted" class="painted" style="background: #fff3c4">Painted</div>
+    <script>document.getElementById('focused').focus();</script>
+  </body>
+</html>

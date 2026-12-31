@@ -72,7 +72,7 @@ const TRANSITION_GUARD_CSS = '*, *::before, *::after { transition: none !importa
 const MAX_INLINE_REPAINTS = 30;
 const INLINE_REPAINT_WINDOW_MS = 1000;
 
-// States an element can be read in, and the event that ends each
+// States an element can be read in, and the event that ends each. A press can be released anywhere.
 const PASSING_STATES = Object.freeze([
   [':hover', 'pointerleave'],
   [':focus-within', 'focusout'],
@@ -181,6 +181,8 @@ export function createDomInterpreter({ doc, win }) {
   let fullyReadAt = 0;
   let isFullRereadQueued = false;
   let hasUnsampledStates = false;
+  // Checking for stale styles visits every sheet, so one batch of mutations checks once
+  let foundStale = null;
   let stateProps = new Set();
   let artworkPaints = new Map();
   let blindPseudoReads = 0;
@@ -266,9 +268,35 @@ export function createDomInterpreter({ doc, win }) {
     for (let i = 0; i < children.length; i++) walkElements(children[i], visit);
   }
 
+  /**
+   * Removes paint that came with an element rather than from us, such as on a `cloneNode()` copy.
+   * The marks say what was painted and which inline values the page had there.
+   */
+  function stripCopiedPaint(el) {
+    const painted = String(el.getAttribute('data-sb-mapped')).split(' ');
+    const own = tryCatchResult(() => JSON.parse(el.getAttribute('data-sb-inline') || '{}'), () => null);
+    const inline = isOk(own) && own.value ? own.value : {};
+    for (const prop of painted) {
+      if (!TRACKED_PROPS.includes(prop) && !prop.startsWith('--sb-')) continue;
+      const [value, priority] = Array.isArray(inline[prop]) ? inline[prop] : [];
+      restoreProp(el, prop, TRACKED_PROPS.includes(prop) ? { value, priority } : null);
+    }
+    for (const mark of ['data-sb-mapped', 'data-sb-inline', 'data-sb-inherits', ...PSEUDO_NAMES.map((name) => `data-sb-${name}`)]) {
+      el.removeAttribute(mark);
+    }
+    if (!el.getAttribute('style')) el.removeAttribute('style');
+  }
+
+  function stripCopiesIn(root) {
+    const marked = Array.from(root.querySelectorAll('[data-sb-mapped]'));
+    if (root.hasAttribute('data-sb-mapped')) marked.push(root);
+    for (const el of marked) if (!snapshots.has(el)) stripCopiedPaint(el);
+  }
+
   // Reads the whole subtree before any write, so children never observe a painted parent
   // and the browser recalculates style once instead of once per element.
   function captureSubtree(root) {
+    stripCopiesIn(root);
     const selector = pageStyles.pseudoHostSelector;
     const hosts = new Set(selector ? root.querySelectorAll(selector) : []);
     if (selector && root.matches(selector)) hosts.add(root);
@@ -327,11 +355,16 @@ export function createDomInterpreter({ doc, win }) {
     else if (el.hasAttribute('data-sb-inherits')) el.removeAttribute('data-sb-inherits');
     if (rec.applied.size > 0) {
       mappedElements.add(el);
-      el.setAttribute('data-sb-mapped', '1');
+      el.setAttribute('data-sb-mapped', Array.from(rec.applied.keys()).join(' '));
+      const own = Array.from(rec.applied.keys()).filter((prop) => rec.inlineProps[prop] && rec.inlineProps[prop].value);
+      if (own.length > 0) {
+        el.setAttribute('data-sb-inline', JSON.stringify(Object.fromEntries(own.map((prop) => [prop, Object.values(rec.inlineProps[prop])]))));
+      } else if (el.hasAttribute('data-sb-inline')) el.removeAttribute('data-sb-inline');
       return;
     }
     mappedElements.delete(el);
     el.removeAttribute('data-sb-mapped');
+    if (el.hasAttribute('data-sb-inline')) el.removeAttribute('data-sb-inline');
     // `getAttribute` also makes Chrome write out the emptied attribute; until then it cannot be removed
     if (!rec.hadStyleAttr && !el.getAttribute('style')) el.removeAttribute('style');
   }
@@ -622,24 +655,35 @@ export function createDomInterpreter({ doc, win }) {
     upsertStyle(doc, STYLE_IDS.state, css);
   }
 
-  // An element read in a passing state was read in that state's colors; read it again once it ends
+  /**
+   * An element read in a passing state was read in that state's colors; reads it again once it ends.
+   * The state can also be an ancestor's, as in `.row:hover .cell`.
+   */
   function rereadAtRest(el) {
-    if (awaitingRest.has(el) || !el.matches) return;
-    const endings = PASSING_STATES.filter(([state]) => el.matches(state)).map(([, event]) => event);
+    if (awaitingRest.has(el) || !isPaintable(el)) return;
+    const endings = PASSING_STATES.flatMap(([state, event]) => {
+      const holder = el.closest(state);
+      return holder && isPaintable(holder) ? [[state === ':active' ? doc : holder, event]] : [];
+    });
     if (endings.length === 0) return;
     awaitingRest.add(el);
     const onRest = () => {
-      endings.forEach((event) => el.removeEventListener(event, onRest));
+      endings.forEach(([target, event]) => target.removeEventListener(event, onRest));
       awaitingRest.delete(el);
       queue(restyledNodes, el);
     };
-    endings.forEach((event) => el.addEventListener(event, onRest));
+    endings.forEach(([target, event]) => target.addEventListener(event, onRest));
   }
 
-  /** After reading the whole page, only small elements in a passing state are worth reading again. */
-  function rereadPageAtRest() {
-    for (const el of doc.body.querySelectorAll(PASSING_STATES.map(([state]) => state).join(', '))) {
-      if (isPaintable(el) && el.getElementsByTagName('*').length < MAX_GUESSED_ELEMENTS) rereadAtRest(el);
+  /** After reading these subtrees, large elements inside them are not worth reading again. */
+  function rereadSubtreesAtRest(roots) {
+    if (stateProps.size === 0 && !pageStyles.opaque) return;
+    const states = PASSING_STATES.map(([state]) => state).join(', ');
+    for (const root of roots) {
+      rereadAtRest(root);
+      for (const el of root.querySelectorAll(states)) {
+        if (el.getElementsByTagName('*').length < MAX_GUESSED_ELEMENTS) rereadAtRest(el);
+      }
     }
   }
 
@@ -696,18 +740,16 @@ export function createDomInterpreter({ doc, win }) {
       if (rereadStyles) changedRules.push(...rereadPageStyles());
       recolored.push(...limitFullRereads(elementsRecoloredBy(changedRules)));
       const restyled = outermost(Array.from(new Set(recolored)).filter((node) => node.isConnected));
-      const isFullReread = restyled.includes(doc.body);
-      if (isFullReread) fullyReadAt = Date.now();
+      if (restyled.includes(doc.body)) fullyReadAt = Date.now();
       const roots = outermost([...added.filter((node) => node.isConnected), ...restyled]);
       whileReading(roots, () => {
         for (const node of restyled) walkElements(node, releaseElement);
         roots.forEach(captureSubtree);
         for (const node of roots) interpretSubtree(node, inheritedBgColor(node));
         // Commit the painted colors before transitions come back, or they would animate from the old ones
-        if (roots.length > 0) void doc.body.offsetHeight;
+        if (roots.length > 0 && doc.body) void doc.body.offsetHeight;
       });
-      if (isFullReread) rereadPageAtRest();
-      else restyled.forEach(rereadAtRest);
+      rereadSubtreesAtRest(roots);
       // Styles written by script often follow the elements they are for
       if (roots.length > 0) queueStyleCheck(PAGE_STYLES_REFRESH_MS);
       if (rereadStyles || mustRepairRoot || (mayReread && added.length > 0 && hasUnsampledStates)) {
@@ -756,6 +798,14 @@ export function createDomInterpreter({ doc, win }) {
       }
       // Painting an element covers everything below it
       if (within && !reached.includes(el)) reached.push(...scope.querySelectorAll(within));
+      if (reach.above) {
+        const above = `:is(${Array.from(reach.above).join(', ')})`;
+        for (let up = el.parentElement; up; up = up.parentElement) {
+          if (!up.matches(above)) continue;
+          if (isPaintable(up)) reached.push(up);
+          else if (reach.setsVars) return [doc.body];
+        }
+      }
       if (reach.beside && el.parentElement) {
         reached.push(...el.parentElement.querySelectorAll(`:is(${Array.from(reach.beside).join(', ')})`));
       }
@@ -767,7 +817,8 @@ export function createDomInterpreter({ doc, win }) {
   function guessReached(el) {
     if (!isPaintable(el)) return [];
     if (pageStyles.opaque) return el.getElementsByTagName('*').length < MAX_GUESSED_ELEMENTS ? [el] : [];
-    return pageStylesAreStale() ? [el] : [];
+    if (foundStale === null) foundStale = pageStylesAreStale();
+    return foundStale ? [el] : [];
   }
 
   function reachedByClassChange(el, oldValue) {
@@ -805,6 +856,7 @@ export function createDomInterpreter({ doc, win }) {
 
   function handleMutations(records) {
     if (internalMutation || !activeTheme) return;
+    foundStale = null;
     for (const rec of records) {
       if (isPageSheet(rec.target) && (rec.type !== 'attributes' || SHEET_ATTRS.has(rec.attributeName))) noteSheetChange();
       if (rec.type === 'attributes') {
@@ -846,6 +898,8 @@ export function createDomInterpreter({ doc, win }) {
       win.observeEvents(['load'], onLoad),
       win.observeEvents(['resize'], onResize),
       win.observeEvents(['pointerup', 'keyup'], () => queueStyleCheck(INPUT_CHECK_MS)),
+      // Checking a control changes no attribute; scripts mostly do it while handling a click
+      win.observeEvents(['change', 'reset', 'click'], () => switchRules(pageStyles ? pageStyles.checkableRules : [])),
     ];
   }
 
@@ -906,6 +960,7 @@ export function createDomInterpreter({ doc, win }) {
       // Commit the painted styles before transitions come back, or they would animate from the old ones
       void doc.body.offsetHeight;
     });
+    if (doc.body) rereadSubtreesAtRest([doc.body]);
   }
 
   function revertAll() {
@@ -913,6 +968,7 @@ export function createDomInterpreter({ doc, win }) {
     internalMutation = true;
     try {
       releaseAll();
+      if (doc.body) stripCopiesIn(doc.body);
       removeAllStyles(doc);
       const html = doc.documentElement;
       if (html) {

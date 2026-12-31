@@ -990,6 +990,105 @@ async function verifyLateStylesheetsE2e(browser) {
   }
 }
 
+async function verifyRestingStatesE2e(browser) {
+  const page = await browser.openPage();
+  const url = 'https://example.org/states';
+  const tuning = { contrast: 1, brightness: 1, imageDim: 0.1, preserveWhiteProductCards: true };
+  const entry = { scopeKey: 'example.org', enabled: true, polarity: 'dark', source: { kind: 'preset', presetId: 'obsidian' }, tuning, customCss: '' };
+  const settle = (ms = 150) => new Promise((r) => setTimeout(r, ms));
+  const bg = (id) => page.evaluate((id) => getComputedStyle(document.getElementById(id)).backgroundColor, id);
+  const lch = (value) => toOklch(parseCssColor(value).value);
+  // Every mismatch is reported at once, because each case is independent
+  const problems = [];
+  const same = async (a, b, label) => {
+    const [x, y] = [await bg(a), typeof b === 'string' && b.startsWith('rgb') ? b : await bg(b)];
+    if (x !== y) problems.push(`${label}: ${x}, expected ${y}`);
+  };
+  try {
+    await page.setViewport(900, 700, 1);
+    await page.interceptUrls({ [url]: { body: fs.readFileSync(path.join(FIXTURES, 'resting-states.html')) } });
+    await page.addInitScript(
+      `${buildExtensionShim({ version: 2, global: { ...entry, scopeKey: '*', enabled: false }, entries: { 'example.org': entry } }, url)}\n${contentBundle}`
+    );
+    await page.goto(url);
+    await settle();
+
+    await page.evaluate(() => document.activeElement.blur());
+    await settle();
+    await same('focused', 'unfocused', 'Focused at first paint, then blurred');
+    await page.evaluate(() => {
+      const added = Object.assign(document.createElement('button'), { id: 'added', textContent: 'Added' });
+      document.body.append(added);
+      added.focus();
+    });
+    await settle();
+    await page.evaluate(() => document.activeElement.blur());
+    await settle();
+    await same('added', 'unfocused', 'Focused when added, then blurred');
+
+    const restingCell = await bg('cell');
+    await page.hover('#under');
+    await page.evaluate(() => document.getElementById('cell').classList.add('on'));
+    await settle();
+    await page.hover();
+    await settle();
+    await same('cell', restingCell, 'Changed while its row was hovered');
+
+    await page.evaluate(() => document.getElementById('on').click());
+    await settle();
+    await same('track-on', 'track-off', 'Checked at first paint, then unchecked');
+    await page.evaluate(() => document.getElementById('on').click());
+    await settle();
+    if (lch(await bg('track-on')).C < 0.05) problems.push('Checked again: must be blue');
+
+    await page.evaluate(() => { document.getElementById('submit').disabled = false; document.getElementById('group').disabled = false; });
+    await settle();
+    await same('submit', 'ready', 'Enabled button');
+    await same('grouped', 'ready', 'Button in an enabled fieldset');
+
+    await page.evaluate(() => document.getElementById('message').classList.add('bad'));
+    await settle();
+    if (lch(await bg('field')).C < 0.05) problems.push(':has() must recolor the ancestor');
+
+    const restingNested = await bg('nested');
+    await page.hover('#nested');
+    if ((await bg('nested')) === restingNested) problems.push('Hover color inside a nested @media must show');
+    await page.hover();
+
+    // A page may replace <html>'s children and bring the body a frame later
+    await page.evaluate(async () => {
+      const { head, body } = document;
+      head.remove();
+      body.remove();
+      document.documentElement.append(document.createElement('head'));
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      document.head.replaceWith(head);
+      document.documentElement.append(body);
+    });
+    await settle();
+    problems.push(...page.getErrors());
+
+    // Copies of painted elements carry our paint; it must not pass for the page's own style
+    const copies = await page.evaluate(async () => {
+      const copy = document.getElementById('painted').cloneNode(true);
+      const plain = document.getElementById('ready').cloneNode(true);
+      document.body.append(Object.assign(copy, { id: 'copy' }), Object.assign(plain, { id: 'plain-copy' }));
+      await new Promise((r) => setTimeout(r, 100));
+      const late = Object.assign(document.getElementById('painted').cloneNode(true), { id: 'late-copy' });
+      document.body.append(late);
+      window.__sbDispatchMessage({ type: 'RESET_BOOST' });
+      return ['painted', 'copy', 'late-copy', 'plain-copy'].map((id) => document.getElementById(id).getAttribute('style'));
+    });
+    const own = 'background: rgb(255, 243, 196);';
+    if (JSON.stringify(copies) !== JSON.stringify([own, own, own, null])) problems.push(`Copies after revert: ${JSON.stringify(copies)}`);
+    const marks = await page.evaluate(() => Array.from(document.querySelectorAll('*')).flatMap((el) => el.getAttributeNames().filter((name) => name.startsWith('data-sb-'))));
+    if (marks.length > 0) problems.push(`Marks left after revert: ${marks.join()}`);
+    assert.deepEqual(problems, []);
+  } finally {
+    await page.close();
+  }
+}
+
 async function verifyMacOsBundleSyncE2e() {
   const dirs = findExtensionResourcesDirs();
   assert.ok(dirs.length >= 1, 'Expected synced Xcode extension Resources directory under safari/');
@@ -1077,6 +1176,7 @@ async function main() {
     await runSuite('Auto prefers-color-scheme live emulation & zero-FOUC document_start paint', () => verifyAutoPolarityAndZeroFoucE2e(browser));
     await runSuite('Hover, class changes, pseudo-elements, SVG & page inline writes', () => verifyLiveSurfacesE2e(browser));
     await runSuite('Stylesheets that load, change or leave after the first paint', () => verifyLateStylesheetsE2e(browser));
+    await runSuite('Focus, hover, checked and disabled controls, :has(), and copied elements', () => verifyRestingStatesE2e(browser));
     if (RUN_LIVE) {
       await runSuite('Live websites (Hacker News + Amazon) real-browser verification', () => verifyLiveSitesE2e(browser));
     }

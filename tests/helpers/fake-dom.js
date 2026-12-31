@@ -72,6 +72,7 @@ function matchesSimpleSelector(el, selector) {
   const trimmed = selector.trim();
   const list = /^:is\((.*)\)$/.exec(trimmed);
   if (list) return list[1].split(',').some((part) => matchesSimpleSelector(el, part));
+  if (/^\[[\w-]+\]$/.test(trimmed)) return el.hasAttribute(trimmed.slice(1, -1));
   if (trimmed.startsWith('#')) return el.id === trimmed.slice(1);
   if (trimmed.startsWith('.')) return el.classList.contains(trimmed.slice(1));
   return el.tagName === trimmed.toUpperCase();

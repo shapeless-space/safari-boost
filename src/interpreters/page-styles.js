@@ -137,24 +137,34 @@ export const restingTargets = (selectorList) =>
     // `.a > ::before` belongs to any child of `.a`
     .map((selector) => (/(^|[\s>+~])$/.test(selector) ? `${selector}*` : selector));
 
+/** What rules with `:checked` paint, whether or not the control is checked right now. */
+const checkableTargets = (selectorList) =>
+  splitSelectorList(selectorList)
+    .filter((selector) => /:checked(?![\w-])/.test(selector))
+    .map((selector) =>
+      withoutNegatedStates(selector).replace(/(^|.):checked(?![\w-])/g, (_, before) => (/[\w\-)\]*]/.test(before) ? before : `${before}*`))
+    );
+
 export function readPageStyles(doc) {
   const rules = [];
   const colorRules = new Map();
   const rulesByMedia = new Map();
   const containerRules = [];
+  const checkableRules = [];
   const reachByToken = new Map();
   const pseudoHosts = new Set();
   let opaque = false;
 
   // `setsVars`: descendants that match nothing themselves can still use the variables it sets
   function indexReach(selector, setsVars) {
-    for (const { token, self, within, beside } of splitSelectorList(selector).flatMap(selectorReach)) {
-      if (!reachByToken.has(token)) reachByToken.set(token, { self: false, setsVars: false, within: null, beside: null });
+    for (const { token, self, within, beside, above } of splitSelectorList(selector).flatMap(selectorReach)) {
+      if (!reachByToken.has(token)) reachByToken.set(token, { self: false, setsVars: false, within: null, beside: null, above: null });
       const reach = reachByToken.get(token);
       reach.self = reach.self || self;
       reach.setsVars = reach.setsVars || setsVars;
       if (within) (reach.within ||= new Set()).add(within);
       if (beside) (reach.beside ||= new Set()).add(beside);
+      if (above) (reach.above ||= new Set()).add(above);
     }
   }
 
@@ -182,8 +192,9 @@ export function readPageStyles(doc) {
 
   function readRules(list, conditions, parent) {
     for (const rule of Array.from(list)) {
-      if (rule.selectorText !== undefined && rule.style) {
-        const selector = nestSelector(rule.selectorText, parent);
+      // Declarations directly inside a nested `@media` have no selector of their own
+      if (rule.style && (rule.selectorText !== undefined || parent)) {
+        const selector = rule.selectorText === undefined ? parent : nestSelector(rule.selectorText, parent);
         const { declarations, localVars, colors, setsColorVars } = readDeclarations(rule.style);
         const content = rule.style.getPropertyValue('content');
         if (colors.length > 0) indexReach(selector, setsColorVars);
@@ -191,6 +202,8 @@ export function readPageStyles(doc) {
         if (colors.length > 0 || content) {
           const isInherited = setsColorVars || Boolean(declarations.color);
           addColorRule([...conditions, selector, ...colors, content].join('\n'), { selector, isInherited }, conditions);
+          const checkable = checkableTargets(selector);
+          if (checkable.length > 0) checkableRules.push({ selector: checkable.join(', '), isInherited });
         }
         if (Object.keys(declarations).length > 0) rules.push({ selector, declarations, conditions, localVars });
         if (rule.cssRules && rule.cssRules.length > 0) readRules(rule.cssRules, conditions, selector);
@@ -220,5 +233,5 @@ export function readPageStyles(doc) {
   for (const sheet of sheets) readSheet(sheet, []);
   // `:is()` skips selectors this browser cannot parse instead of rejecting the whole list
   const pseudoHostSelector = pseudoHosts.size > 0 ? `:is(${Array.from(pseudoHosts).join(', ')})` : '';
-  return Object.freeze({ sheets, rules, colorRules, rulesByMedia, containerRules, reachByToken, pseudoHostSelector, opaque, version: pageStylesVersion(doc) });
+  return Object.freeze({ sheets, rules, colorRules, rulesByMedia, containerRules, checkableRules, reachByToken, pseudoHostSelector, opaque, version: pageStylesVersion(doc) });
 }

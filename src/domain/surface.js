@@ -211,21 +211,40 @@ export function decideText(cssColor, effectiveBgColor, theme, options = {}) {
   });
 }
 
+// Lightness between two lost paints of one drawing, so that shades stay apart once both are remapped
+const SHADE_STEP_L = 0.09;
+
 /**
  * SVG fill or stroke. Legible paint is kept; paint lost against the backdrop is remapped like text,
- * unless that would merge it with another paint (`artworkPaints`) of the same drawing.
+ * unless that would merge it with another paint (`artworkPaints`) of the same drawing. Several lost
+ * paints keep their order from light to dark.
  */
 export function decideVectorPaint(cssPaint, effectiveBgColor, theme, artworkPaints = []) {
   const parsed = parseCssColor(cssPaint);
   if (!isOk(parsed) || parsed.value.a <= 0.01) return SurfaceDecision.Preserve();
   const bg = effectiveBgColor || theme.colors.bg0;
   if (contrastRatio(parsed.value, bg) >= 3) return SurfaceDecision.Preserve();
-  const decision = decideText(cssPaint, bg, theme, { isLargeText: true });
-  const merges = artworkPaints.some((paint) => {
-    const other = parseCssColor(paint);
-    return paint !== cssPaint && isOk(other) && other.value.a > 0.01 && contrastRatio(decision.color, other.value) < 1.5;
-  });
-  return merges ? SurfaceDecision.Preserve() : decision;
+  const inkOf = (paint) => decideText(paint, bg, theme, { isLargeText: true }).color;
+  const others = artworkPaints
+    .filter((paint) => paint !== cssPaint)
+    .map((css) => ({ css, parsed: parseCssColor(css) }))
+    .filter((other) => isOk(other.parsed) && other.parsed.value.a > 0.01)
+    .map((other) => ({ css: other.css, rgba: other.parsed.value }));
+  const isLost = ({ rgba }) => contrastRatio(rgba, bg) < 3;
+  const lostShades = others.filter((other) => isLost(other) && contrastRatio(other.rgba, parsed.value) >= 1.1);
+
+  let color = inkOf(cssPaint);
+  if (lostShades.length > 0) {
+    // Text tiers give a mid gray less light than black, so every shade steps down from one shared top
+    const ink = toOklch(color);
+    const topL = Math.max(ink.L, ...lostShades.map(({ css }) => toOklch(inkOf(css)).L));
+    const sourceL = toOklch(parsed.value).L;
+    const lighterCount = lostShades.filter(({ rgba }) => toOklch(rgba).L > sourceL).length;
+    const shade = toRgba(Color.Oklch(Math.max(topL - lighterCount * SHADE_STEP_L, 0), ink.C, ink.h, color.a));
+    color = ensureContrast(shade, bg, 3);
+  }
+  const merges = others.some((other) => !isLost(other) && contrastRatio(color, other.rgba) < 1.5);
+  return merges ? SurfaceDecision.Preserve() : SurfaceDecision.RemapSolid(color);
 }
 
 export function decideBorder(cssColor, effectiveBgColor, theme) {

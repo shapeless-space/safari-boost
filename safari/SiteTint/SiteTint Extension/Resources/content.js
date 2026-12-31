@@ -2368,7 +2368,7 @@ const TRANSITION_GUARD_CSS = '*, *::before, *::after { transition: none !importa
 const MAX_INLINE_REPAINTS = 30;
 const INLINE_REPAINT_WINDOW_MS = 1000;
 
-// States an element can be read in, and the event that ends each
+// States an element can be read in, and the event that ends each. A press can be released anywhere.
 const PASSING_STATES = Object.freeze([
   [':hover', 'pointerleave'],
   [':focus-within', 'focusout'],
@@ -2477,6 +2477,8 @@ function createDomInterpreter({ doc, win }) {
   let fullyReadAt = 0;
   let isFullRereadQueued = false;
   let hasUnsampledStates = false;
+  // Checking for stale styles visits every sheet, so one batch of mutations checks once
+  let foundStale = null;
   let stateProps = new Set();
   let artworkPaints = new Map();
   let blindPseudoReads = 0;
@@ -2562,9 +2564,35 @@ function createDomInterpreter({ doc, win }) {
     for (let i = 0; i < children.length; i++) walkElements(children[i], visit);
   }
 
+  /**
+   * Removes paint that came with an element rather than from us, such as on a `cloneNode()` copy.
+   * The marks say what was painted and which inline values the page had there.
+   */
+  function stripCopiedPaint(el) {
+    const painted = String(el.getAttribute('data-sb-mapped')).split(' ');
+    const own = tryCatchResult(() => JSON.parse(el.getAttribute('data-sb-inline') || '{}'), () => null);
+    const inline = isOk(own) && own.value ? own.value : {};
+    for (const prop of painted) {
+      if (!TRACKED_PROPS.includes(prop) && !prop.startsWith('--sb-')) continue;
+      const [value, priority] = Array.isArray(inline[prop]) ? inline[prop] : [];
+      restoreProp(el, prop, TRACKED_PROPS.includes(prop) ? { value, priority } : null);
+    }
+    for (const mark of ['data-sb-mapped', 'data-sb-inline', 'data-sb-inherits', ...PSEUDO_NAMES.map((name) => `data-sb-${name}`)]) {
+      el.removeAttribute(mark);
+    }
+    if (!el.getAttribute('style')) el.removeAttribute('style');
+  }
+
+  function stripCopiesIn(root) {
+    const marked = Array.from(root.querySelectorAll('[data-sb-mapped]'));
+    if (root.hasAttribute('data-sb-mapped')) marked.push(root);
+    for (const el of marked) if (!snapshots.has(el)) stripCopiedPaint(el);
+  }
+
   // Reads the whole subtree before any write, so children never observe a painted parent
   // and the browser recalculates style once instead of once per element.
   function captureSubtree(root) {
+    stripCopiesIn(root);
     const selector = pageStyles.pseudoHostSelector;
     const hosts = new Set(selector ? root.querySelectorAll(selector) : []);
     if (selector && root.matches(selector)) hosts.add(root);
@@ -2623,11 +2651,16 @@ function createDomInterpreter({ doc, win }) {
     else if (el.hasAttribute('data-sb-inherits')) el.removeAttribute('data-sb-inherits');
     if (rec.applied.size > 0) {
       mappedElements.add(el);
-      el.setAttribute('data-sb-mapped', '1');
+      el.setAttribute('data-sb-mapped', Array.from(rec.applied.keys()).join(' '));
+      const own = Array.from(rec.applied.keys()).filter((prop) => rec.inlineProps[prop] && rec.inlineProps[prop].value);
+      if (own.length > 0) {
+        el.setAttribute('data-sb-inline', JSON.stringify(Object.fromEntries(own.map((prop) => [prop, Object.values(rec.inlineProps[prop])]))));
+      } else if (el.hasAttribute('data-sb-inline')) el.removeAttribute('data-sb-inline');
       return;
     }
     mappedElements.delete(el);
     el.removeAttribute('data-sb-mapped');
+    if (el.hasAttribute('data-sb-inline')) el.removeAttribute('data-sb-inline');
     // `getAttribute` also makes Chrome write out the emptied attribute; until then it cannot be removed
     if (!rec.hadStyleAttr && !el.getAttribute('style')) el.removeAttribute('style');
   }
@@ -2918,24 +2951,35 @@ function createDomInterpreter({ doc, win }) {
     upsertStyle(doc, STYLE_IDS.state, css);
   }
 
-  // An element read in a passing state was read in that state's colors; read it again once it ends
+  /**
+   * An element read in a passing state was read in that state's colors; reads it again once it ends.
+   * The state can also be an ancestor's, as in `.row:hover .cell`.
+   */
   function rereadAtRest(el) {
-    if (awaitingRest.has(el) || !el.matches) return;
-    const endings = PASSING_STATES.filter(([state]) => el.matches(state)).map(([, event]) => event);
+    if (awaitingRest.has(el) || !isPaintable(el)) return;
+    const endings = PASSING_STATES.flatMap(([state, event]) => {
+      const holder = el.closest(state);
+      return holder && isPaintable(holder) ? [[state === ':active' ? doc : holder, event]] : [];
+    });
     if (endings.length === 0) return;
     awaitingRest.add(el);
     const onRest = () => {
-      endings.forEach((event) => el.removeEventListener(event, onRest));
+      endings.forEach(([target, event]) => target.removeEventListener(event, onRest));
       awaitingRest.delete(el);
       queue(restyledNodes, el);
     };
-    endings.forEach((event) => el.addEventListener(event, onRest));
+    endings.forEach(([target, event]) => target.addEventListener(event, onRest));
   }
 
-  /** After reading the whole page, only small elements in a passing state are worth reading again. */
-  function rereadPageAtRest() {
-    for (const el of doc.body.querySelectorAll(PASSING_STATES.map(([state]) => state).join(', '))) {
-      if (isPaintable(el) && el.getElementsByTagName('*').length < MAX_GUESSED_ELEMENTS) rereadAtRest(el);
+  /** After reading these subtrees, large elements inside them are not worth reading again. */
+  function rereadSubtreesAtRest(roots) {
+    if (stateProps.size === 0 && !pageStyles.opaque) return;
+    const states = PASSING_STATES.map(([state]) => state).join(', ');
+    for (const root of roots) {
+      rereadAtRest(root);
+      for (const el of root.querySelectorAll(states)) {
+        if (el.getElementsByTagName('*').length < MAX_GUESSED_ELEMENTS) rereadAtRest(el);
+      }
     }
   }
 
@@ -2992,18 +3036,16 @@ function createDomInterpreter({ doc, win }) {
       if (rereadStyles) changedRules.push(...rereadPageStyles());
       recolored.push(...limitFullRereads(elementsRecoloredBy(changedRules)));
       const restyled = outermost(Array.from(new Set(recolored)).filter((node) => node.isConnected));
-      const isFullReread = restyled.includes(doc.body);
-      if (isFullReread) fullyReadAt = Date.now();
+      if (restyled.includes(doc.body)) fullyReadAt = Date.now();
       const roots = outermost([...added.filter((node) => node.isConnected), ...restyled]);
       whileReading(roots, () => {
         for (const node of restyled) walkElements(node, releaseElement);
         roots.forEach(captureSubtree);
         for (const node of roots) interpretSubtree(node, inheritedBgColor(node));
         // Commit the painted colors before transitions come back, or they would animate from the old ones
-        if (roots.length > 0) void doc.body.offsetHeight;
+        if (roots.length > 0 && doc.body) void doc.body.offsetHeight;
       });
-      if (isFullReread) rereadPageAtRest();
-      else restyled.forEach(rereadAtRest);
+      rereadSubtreesAtRest(roots);
       // Styles written by script often follow the elements they are for
       if (roots.length > 0) queueStyleCheck(PAGE_STYLES_REFRESH_MS);
       if (rereadStyles || mustRepairRoot || (mayReread && added.length > 0 && hasUnsampledStates)) {
@@ -3052,6 +3094,14 @@ function createDomInterpreter({ doc, win }) {
       }
       // Painting an element covers everything below it
       if (within && !reached.includes(el)) reached.push(...scope.querySelectorAll(within));
+      if (reach.above) {
+        const above = `:is(${Array.from(reach.above).join(', ')})`;
+        for (let up = el.parentElement; up; up = up.parentElement) {
+          if (!up.matches(above)) continue;
+          if (isPaintable(up)) reached.push(up);
+          else if (reach.setsVars) return [doc.body];
+        }
+      }
       if (reach.beside && el.parentElement) {
         reached.push(...el.parentElement.querySelectorAll(`:is(${Array.from(reach.beside).join(', ')})`));
       }
@@ -3063,7 +3113,8 @@ function createDomInterpreter({ doc, win }) {
   function guessReached(el) {
     if (!isPaintable(el)) return [];
     if (pageStyles.opaque) return el.getElementsByTagName('*').length < MAX_GUESSED_ELEMENTS ? [el] : [];
-    return pageStylesAreStale() ? [el] : [];
+    if (foundStale === null) foundStale = pageStylesAreStale();
+    return foundStale ? [el] : [];
   }
 
   function reachedByClassChange(el, oldValue) {
@@ -3101,6 +3152,7 @@ function createDomInterpreter({ doc, win }) {
 
   function handleMutations(records) {
     if (internalMutation || !activeTheme) return;
+    foundStale = null;
     for (const rec of records) {
       if (isPageSheet(rec.target) && (rec.type !== 'attributes' || SHEET_ATTRS.has(rec.attributeName))) noteSheetChange();
       if (rec.type === 'attributes') {
@@ -3142,6 +3194,8 @@ function createDomInterpreter({ doc, win }) {
       win.observeEvents(['load'], onLoad),
       win.observeEvents(['resize'], onResize),
       win.observeEvents(['pointerup', 'keyup'], () => queueStyleCheck(INPUT_CHECK_MS)),
+      // Checking a control changes no attribute; scripts mostly do it while handling a click
+      win.observeEvents(['change', 'reset', 'click'], () => switchRules(pageStyles ? pageStyles.checkableRules : [])),
     ];
   }
 
@@ -3202,6 +3256,7 @@ function createDomInterpreter({ doc, win }) {
       // Commit the painted styles before transitions come back, or they would animate from the old ones
       void doc.body.offsetHeight;
     });
+    if (doc.body) rereadSubtreesAtRest([doc.body]);
   }
 
   function revertAll() {
@@ -3209,6 +3264,7 @@ function createDomInterpreter({ doc, win }) {
     internalMutation = true;
     try {
       releaseAll();
+      if (doc.body) stripCopiesIn(doc.body);
       removeAllStyles(doc);
       const html = doc.documentElement;
       if (html) {
@@ -3474,21 +3530,40 @@ function decideText(cssColor, effectiveBgColor, theme, options = {}) {
   });
 }
 
+// Lightness between two lost paints of one drawing, so that shades stay apart once both are remapped
+const SHADE_STEP_L = 0.09;
+
 /**
  * SVG fill or stroke. Legible paint is kept; paint lost against the backdrop is remapped like text,
- * unless that would merge it with another paint (`artworkPaints`) of the same drawing.
+ * unless that would merge it with another paint (`artworkPaints`) of the same drawing. Several lost
+ * paints keep their order from light to dark.
  */
 function decideVectorPaint(cssPaint, effectiveBgColor, theme, artworkPaints = []) {
   const parsed = parseCssColor(cssPaint);
   if (!isOk(parsed) || parsed.value.a <= 0.01) return SurfaceDecision.Preserve();
   const bg = effectiveBgColor || theme.colors.bg0;
   if (contrastRatio(parsed.value, bg) >= 3) return SurfaceDecision.Preserve();
-  const decision = decideText(cssPaint, bg, theme, { isLargeText: true });
-  const merges = artworkPaints.some((paint) => {
-    const other = parseCssColor(paint);
-    return paint !== cssPaint && isOk(other) && other.value.a > 0.01 && contrastRatio(decision.color, other.value) < 1.5;
-  });
-  return merges ? SurfaceDecision.Preserve() : decision;
+  const inkOf = (paint) => decideText(paint, bg, theme, { isLargeText: true }).color;
+  const others = artworkPaints
+    .filter((paint) => paint !== cssPaint)
+    .map((css) => ({ css, parsed: parseCssColor(css) }))
+    .filter((other) => isOk(other.parsed) && other.parsed.value.a > 0.01)
+    .map((other) => ({ css: other.css, rgba: other.parsed.value }));
+  const isLost = ({ rgba }) => contrastRatio(rgba, bg) < 3;
+  const lostShades = others.filter((other) => isLost(other) && contrastRatio(other.rgba, parsed.value) >= 1.1);
+
+  let color = inkOf(cssPaint);
+  if (lostShades.length > 0) {
+    // Text tiers give a mid gray less light than black, so every shade steps down from one shared top
+    const ink = toOklch(color);
+    const topL = Math.max(ink.L, ...lostShades.map(({ css }) => toOklch(inkOf(css)).L));
+    const sourceL = toOklch(parsed.value).L;
+    const lighterCount = lostShades.filter(({ rgba }) => toOklch(rgba).L > sourceL).length;
+    const shade = toRgba(Color.Oklch(Math.max(topL - lighterCount * SHADE_STEP_L, 0), ink.C, ink.h, color.a));
+    color = ensureContrast(shade, bg, 3);
+  }
+  const merges = others.some((other) => !isLost(other) && contrastRatio(color, other.rgba) < 1.5);
+  return merges ? SurfaceDecision.Preserve() : SurfaceDecision.RemapSolid(color);
 }
 function decideBorder(cssColor, effectiveBgColor, theme) {
   const parsed = parseCssColor(cssColor);
@@ -3606,13 +3681,24 @@ exports.SurfaceDecision = SurfaceDecision;
  */
 const { restingSelector, skipBlock } = __require("domain/state-rules.js");
 
-const TOKEN_RE = /\.((?:[\w-]|\\.|[^\x00-\x7f])+)|\[\s*([\w-]+)/g;
+const TOKEN_RE =
+  /\.((?:[\w-]|\\.|[^\x00-\x7f])+)|\[\s*([\w-]+)|:(disabled|enabled|read-only|read-write|required|optional)(?![\w-])/g;
+
+// Pseudo-classes that follow an attribute
+const ATTRIBUTE_OF = Object.freeze({
+  disabled: 'disabled',
+  enabled: 'disabled',
+  'read-only': 'readonly',
+  'read-write': 'readonly',
+  required: 'required',
+  optional: 'required',
+});
 const classToken = (name) => `.${name}`;
 const attributeToken = (name) => `[${name}`;
 
 const tokensIn = (text) =>
-  Array.from(text.matchAll(TOKEN_RE), ([, className, attribute]) =>
-    className ? classToken(className.replace(/\\(.)/g, '$1')) : attributeToken(attribute)
+  Array.from(text.matchAll(TOKEN_RE), ([, className, attribute, pseudo]) =>
+    className ? classToken(className.replace(/\\(.)/g, '$1')) : attributeToken(attribute || ATTRIBUTE_OF[pseudo])
   );
 
 /** Splits `a.b > c` into `[{ combinator: '', text: 'a.b' }, { combinator: '>', text: 'c' }]`. */
@@ -3634,16 +3720,17 @@ function splitCompounds(selector) {
   return compounds.map(({ combinator, text }) => ({ combinator, text: text || '*' }));
 }
 
-/** Separates `.x:not(.y)` into the plain part `.x` and the arguments `['.y']`. */
+/** Separates `.x:not(.y):has(.z)` into the plain part `.x`, the arguments `['.y']` and the `:has()` arguments `['.z']`. */
 function splitArguments(compound) {
   const args = [];
+  const inside = [];
   let plain = '';
   let i = 0;
   while (i < compound.length) {
     const ch = compound[i];
     if (ch === '(') {
       const end = skipBlock(compound, i);
-      args.push(compound.slice(i + 1, end - 1));
+      (/:has$/.test(plain) ? inside : args).push(compound.slice(i + 1, end - 1));
       plain = plain.replace(/::?[\w-]+$/, '');
       i = end;
     } else {
@@ -3652,7 +3739,7 @@ function splitArguments(compound) {
       i = end;
     }
   }
-  return { plain: plain || '*', args };
+  return { plain: plain || '*', args, inside };
 }
 
 const joinCompounds = (compounds) =>
@@ -3660,29 +3747,34 @@ const joinCompounds = (compounds) =>
 
 /**
  * For each class and attribute in one selector (not a list): `self` when the changed element can be
- * the match, `within` selects matches below it, `beside` selects matches among and below its siblings.
+ * the match, `within` selects matches below it, `beside` selects matches among and below its siblings,
+ * `above` selects ancestors that are the match or contain it (`.above:has(.changed)`).
  */
 function selectorReach(selector) {
   const compounds = splitCompounds(restingSelector(selector));
   return compounds.flatMap(({ text }, i) => {
-    const { plain, args } = splitArguments(text);
+    const { plain, args, inside } = splitArguments(text);
     const rest = compounds.slice(i + 1);
+    const holders = inside.flatMap((arg) =>
+      tokensIn(arg).map((token) => ({ token, self: false, within: null, beside: null, above: plain }))
+    );
     if (rest.length > 0) {
       const target = joinCompounds(rest);
       const isBeside = '+~'.includes(rest[0].combinator);
-      return tokensIn(text).map((token) => ({
+      const around = [plain, ...args].flatMap(tokensIn).map((token) => ({
         token,
         self: false,
         within: isBeside ? null : target,
         beside: isBeside ? target : null,
       }));
+      return [...around, ...holders];
     }
     const direct = tokensIn(plain).map((token) => ({ token, self: true, within: null, beside: null }));
     // `.x:is(.dark *)`: the changed element can be an ancestor of the match
     const nested = args.flatMap((arg) =>
       tokensIn(arg).map((token) => ({ token, self: true, within: /[\s>+~]/.test(arg.trim()) ? plain : null, beside: null }))
     );
-    return [...direct, ...nested];
+    return [...direct, ...nested, ...holders];
   });
 }
 
@@ -4084,24 +4176,34 @@ const restingTargets = (selectorList) =>
     .map(restingSelector)
     // `.a > ::before` belongs to any child of `.a`
     .map((selector) => (/(^|[\s>+~])$/.test(selector) ? `${selector}*` : selector));
+
+/** What rules with `:checked` paint, whether or not the control is checked right now. */
+const checkableTargets = (selectorList) =>
+  splitSelectorList(selectorList)
+    .filter((selector) => /:checked(?![\w-])/.test(selector))
+    .map((selector) =>
+      withoutNegatedStates(selector).replace(/(^|.):checked(?![\w-])/g, (_, before) => (/[\w\-)\]*]/.test(before) ? before : `${before}*`))
+    );
 function readPageStyles(doc) {
   const rules = [];
   const colorRules = new Map();
   const rulesByMedia = new Map();
   const containerRules = [];
+  const checkableRules = [];
   const reachByToken = new Map();
   const pseudoHosts = new Set();
   let opaque = false;
 
   // `setsVars`: descendants that match nothing themselves can still use the variables it sets
   function indexReach(selector, setsVars) {
-    for (const { token, self, within, beside } of splitSelectorList(selector).flatMap(selectorReach)) {
-      if (!reachByToken.has(token)) reachByToken.set(token, { self: false, setsVars: false, within: null, beside: null });
+    for (const { token, self, within, beside, above } of splitSelectorList(selector).flatMap(selectorReach)) {
+      if (!reachByToken.has(token)) reachByToken.set(token, { self: false, setsVars: false, within: null, beside: null, above: null });
       const reach = reachByToken.get(token);
       reach.self = reach.self || self;
       reach.setsVars = reach.setsVars || setsVars;
       if (within) (reach.within ||= new Set()).add(within);
       if (beside) (reach.beside ||= new Set()).add(beside);
+      if (above) (reach.above ||= new Set()).add(above);
     }
   }
 
@@ -4129,8 +4231,9 @@ function readPageStyles(doc) {
 
   function readRules(list, conditions, parent) {
     for (const rule of Array.from(list)) {
-      if (rule.selectorText !== undefined && rule.style) {
-        const selector = nestSelector(rule.selectorText, parent);
+      // Declarations directly inside a nested `@media` have no selector of their own
+      if (rule.style && (rule.selectorText !== undefined || parent)) {
+        const selector = rule.selectorText === undefined ? parent : nestSelector(rule.selectorText, parent);
         const { declarations, localVars, colors, setsColorVars } = readDeclarations(rule.style);
         const content = rule.style.getPropertyValue('content');
         if (colors.length > 0) indexReach(selector, setsColorVars);
@@ -4138,6 +4241,8 @@ function readPageStyles(doc) {
         if (colors.length > 0 || content) {
           const isInherited = setsColorVars || Boolean(declarations.color);
           addColorRule([...conditions, selector, ...colors, content].join('\n'), { selector, isInherited }, conditions);
+          const checkable = checkableTargets(selector);
+          if (checkable.length > 0) checkableRules.push({ selector: checkable.join(', '), isInherited });
         }
         if (Object.keys(declarations).length > 0) rules.push({ selector, declarations, conditions, localVars });
         if (rule.cssRules && rule.cssRules.length > 0) readRules(rule.cssRules, conditions, selector);
@@ -4167,7 +4272,7 @@ function readPageStyles(doc) {
   for (const sheet of sheets) readSheet(sheet, []);
   // `:is()` skips selectors this browser cannot parse instead of rejecting the whole list
   const pseudoHostSelector = pseudoHosts.size > 0 ? `:is(${Array.from(pseudoHosts).join(', ')})` : '';
-  return Object.freeze({ sheets, rules, colorRules, rulesByMedia, containerRules, reachByToken, pseudoHostSelector, opaque, version: pageStylesVersion(doc) });
+  return Object.freeze({ sheets, rules, colorRules, rulesByMedia, containerRules, checkableRules, reachByToken, pseudoHostSelector, opaque, version: pageStylesVersion(doc) });
 }
 
 exports.pageStylesVersion = pageStylesVersion;
