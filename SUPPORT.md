@@ -1,6 +1,6 @@
 # SiteTint Support
 
-To report a problem or ask a question, [open an issue](https://github.com/shapeless-space/safari-boost/issues). Include your macOS version, your Safari version, and the address of the website.
+To report a problem or ask a question, email [extensions@foxandmosslab.co.uk](mailto:extensions@foxandmosslab.co.uk) or [open an issue on GitHub](https://github.com/shapeless-space/safari-boost/issues). Include your macOS version, your Safari version, and the address of the website.
 
 ## Turn on SiteTint
 

@@ -116,7 +116,7 @@
         "GENERATE_INFOPLIST_FILE": "YES",
         "INFOPLIST_FILE": "SiteTint/Info.plist",
         "INFOPLIST_KEY_CFBundleDisplayName": "SiteTint",
-        "INFOPLIST_KEY_NSHumanReadableCopyright": "© 2026 Nikita Melnikov",
+        "INFOPLIST_KEY_NSHumanReadableCopyright": "© 2026 FOX & MOSS LAB LIMITED",
         "INFOPLIST_KEY_LSApplicationCategoryType": "public.app-category.utilities",
         "INFOPLIST_KEY_NSMainStoryboardFile": "Main",
         "INFOPLIST_KEY_NSPrincipalClass": "NSApplication",
@@ -162,7 +162,7 @@
         "GENERATE_INFOPLIST_FILE": "YES",
         "INFOPLIST_FILE": "SiteTint Extension/Info.plist",
         "INFOPLIST_KEY_CFBundleDisplayName": "SiteTint Extension",
-        "INFOPLIST_KEY_NSHumanReadableCopyright": "© 2026 Nikita Melnikov",
+        "INFOPLIST_KEY_NSHumanReadableCopyright": "© 2026 FOX & MOSS LAB LIMITED",
         "LD_RUNPATH_SEARCH_PATHS": [
           "$(inherited)",
           "@executable_path/../Frameworks",

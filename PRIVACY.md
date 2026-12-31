@@ -1,8 +1,8 @@
 # SiteTint Privacy Policy
 
-Effective date: 27 December 2026
+Effective date: 31 December 2026
 
-SiteTint is published by Nikita Melnikov. SiteTint does not collect any data and does not send any data to the publisher or to anyone else. It has no account, no analytics, no ads and no server.
+SiteTint is published by FOX & MOSS LAB LIMITED. SiteTint does not collect any data and does not send any data to the publisher or to anyone else. It has no account, no analytics, no ads and no server.
 
 ## What SiteTint stores on your Mac
 
@@ -21,7 +21,7 @@ SiteTint needs access to a page to change its colors. It reads the page's addres
 
 SiteTint does not share data with third parties and contains no third-party code. If you add custom CSS that points to a file on the internet, such as a font or an image, Safari loads that file as part of the page, and the server that hosts it receives the request.
 
-Support requests are handled on GitHub. What you post there is public and is covered by [GitHub's privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
+If you email us, we use your address and message only to answer you. You can ask us to delete them at any time. Support requests on GitHub are public and are covered by [GitHub's privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
 
 ## Your choices
 
@@ -33,4 +33,4 @@ Your settings exist only on your Mac, so the publisher cannot see, recover or de
 
 ## Changes and questions
 
-Changes to this policy are published on this page with a new effective date. For questions, see [Support](./SUPPORT.md).
+Changes to this policy are published on this page with a new effective date. For questions, email [extensions@foxandmosslab.co.uk](mailto:extensions@foxandmosslab.co.uk).

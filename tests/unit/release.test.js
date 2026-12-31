@@ -49,6 +49,14 @@ test('public pages and listing state who owns the trademarks', () => {
   }
 });
 
+test('every public place names the same publisher and a contact address that needs no account', () => {
+  const publisher = 'FOX & MOSS LAB LIMITED';
+  assert.equal(listing.copyright, `2026 ${publisher}`);
+  assert.deepEqual(settings('INFOPLIST_KEY_NSHumanReadableCopyright'), [`© 2026 ${publisher}`, `© 2026 ${publisher}`]);
+  assert.ok(read('PRIVACY.md').includes(`published by ${publisher}`));
+  for (const page of ['PRIVACY.md', 'SUPPORT.md']) assert.match(read(page), /mailto:extensions@foxandmosslab\.co\.uk/);
+});
+
 test('App Store listing fits App Store Connect limits', () => {
   for (const [field, max] of Object.entries({ name: 30, subtitle: 30, promotionalText: 170, description: 4000 })) {
     assert.ok(listing[field].length > 0 && listing[field].length <= max, `${field}: ${listing[field].length}/${max}`);
