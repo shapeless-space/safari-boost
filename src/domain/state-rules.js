@@ -41,7 +41,7 @@ export const hasStateSelector = (selector) => (selector.match(STATE_RE) || []).s
 
 /** The selector of the element that a pseudo-element belongs to. */
 export const hostSelector = (selector) =>
-  selector.replace(/(^|[^\\])::?(?:before|after|first-line|first-letter|placeholder|marker)\b.*$/, '$1').trim();
+  selector.replace(/(^|[^\\])::?(?:before|after|first-line|first-letter|placeholder|marker)(?![\w-]).*$/, '$1').trim();
 
 /** The selector without its states and pseudo-element: what it matches when nobody interacts. */
 export const restingSelector = (selector) =>
@@ -74,7 +74,8 @@ export function skipBlock(text, open) {
 
 /**
  * The start of a selector up to the element that must be in a state, as `.row:hover` in
- * `.row:hover .cell`; null when the state only occurs inside brackets.
+ * `.row:hover .cell`, or that element's own selector when it is inside `:is()`. Null when the
+ * selector can match without any such element, or when the state is inside `:not()` or `:has()`.
  */
 export function stateHead(selector) {
   let isFound = false;
@@ -83,8 +84,14 @@ export function stateHead(selector) {
     const ch = selector[i];
     if (isFound && /[\s>+~]/.test(ch)) return selector.slice(0, i);
     if (ch === '\\') i += 2;
-    else if (ch === '(' || ch === '[') i = skipBlock(selector, i);
-    else {
+    else if (ch === '(' || ch === '[') {
+      const end = skipBlock(selector, i);
+      if (!isFound && /:(?:is|where)$/.test(selector.slice(0, i))) {
+        const heads = splitSelectorList(selector.slice(i + 1, end - 1)).map(stateHead);
+        if (heads.length > 0 && heads.every(Boolean)) return `:is(${heads.join(', ')})`;
+      }
+      i = end;
+    } else {
       isFound = isFound || (ch === ':' && selector.slice(i).search(STATE_RE) === 0);
       i++;
     }
@@ -216,14 +223,17 @@ function remapStateColors(rule, stateParts, theme, lookup, sample) {
  * @param lookup resolves a custom property on the document root, or returns ''
  * @param sample describes one element matching a resting selector as
  *   `{ isInteractive, backdrop, color, ink }`, or returns null
- * @returns the stylesheet, and the properties that have at least one state rule
+ * @returns the stylesheet, the properties that have at least one state rule, and the state rules
+ *   whose colors were all `copied` into it; others have colors that depend on the element
  */
 export function compileStateRules(rules, theme, lookup, sample = () => null) {
   const weakest = new Map();
+  const copied = new Set();
   const prepared = rules.map((rule) => {
     const parts = splitSelectorList(rule.selector);
     const stateParts = parts.filter(hasStateSelector);
     const colors = stateParts.length > 0 ? remapStateColors(rule, stateParts, theme, lookup, sample) : {};
+    if (stateParts.length > 0 && Object.keys(rule.declarations).every((prop) => colors[prop])) copied.add(rule);
     for (const prop of Object.keys(colors)) {
       const spec = Math.min(...stateParts.map(selectorSpecificity));
       weakest.set(prop, Math.min(spec, weakest.get(prop) ?? Infinity));
@@ -260,6 +270,6 @@ export function compileStateRules(rules, theme, lookup, sample = () => null) {
   }
 
   return weakest.size === 0 || out.length > MAX_RULES
-    ? { css: '', props: new Set() }
-    : { css: out.join('\n'), props: new Set(weakest.keys()) };
+    ? { css: '', props: new Set(), copied: new Set() }
+    : { css: out.join('\n'), props: new Set(weakest.keys()), copied };
 }

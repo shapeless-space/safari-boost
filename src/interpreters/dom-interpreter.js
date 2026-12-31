@@ -175,6 +175,7 @@ export function createDomInterpreter({ doc, win }) {
   let internalMutation = false;
   const restyledNodes = new Set();
   const readInState = new Map();
+  let toggleSelector = '';
   let toggleMatches = new Set();
   let mayHaveChangedStates = false;
   let inlineRepaints = new WeakMap();
@@ -387,6 +388,7 @@ export function createDomInterpreter({ doc, win }) {
     for (const el of Array.from(mappedElements)) releaseElement(el);
     snapshots = new WeakMap();
     readInState.clear();
+    toggleSelector = '';
     toggleMatches = new Set();
   }
 
@@ -566,7 +568,6 @@ export function createDomInterpreter({ doc, win }) {
     stylesReadAt = Date.now();
     pageStyles = readPageStyles(doc);
     stateProps = statePropsOf(pageStyles.rules);
-    toggleMatches = matchToggles();
     watchMedia();
   }
 
@@ -659,9 +660,10 @@ export function createDomInterpreter({ doc, win }) {
     hasUnsampledStates = false;
     const rootStyle = win.getComputedStyle(doc.documentElement);
     const lookup = (name) => (rootStyle && rootStyle.getPropertyValue ? rootStyle.getPropertyValue(name) : '');
-    const { css } = compileStateRules(pageStyles.rules, activeTheme, lookup, sampleResting);
+    const { css, copied } = compileStateRules(pageStyles.rules, activeTheme, lookup, sampleResting);
     upsertStyle(doc, STYLE_IDS.stateReset, css ? compileStateResetCss(stateProps) : '', { first: true });
     upsertStyle(doc, STYLE_IDS.state, css);
+    followToggles(copied);
   }
 
   /** The page's state rules that are on for some element right now, out of possibly thousands. */
@@ -681,19 +683,22 @@ export function createDomInterpreter({ doc, win }) {
    * read below `roots`, with the selectors that matched, to read them again once one stops matching.
    */
   function noteReadStates(roots) {
-    const { stateRules, toggleSelector, opaque } = pageStyles;
+    const { stateRules, opaque } = pageStyles;
     const remember = (el, held) => {
       if (held.length > 0) readInState.set(el, new Set([...(readInState.get(el) || []), ...held]));
     };
     const live = stateRules.length > 0 ? liveStateRules() : [];
+    const isOn = ({ selector }) => `:is(${selector})`;
     const isLive = isAnyOf(live.map(({ selector }) => selector));
+    const inheritedLive = live.filter(({ isInherited }) => isInherited);
+    const isInheritedLive = isAnyOf(inheritedLive.map(({ selector }) => selector));
     for (const root of roots) {
       // What is on above the root can reach it by inheritance
-      const inherited = live.filter(({ isInherited }) => isInherited).map(({ selector }) => `:is(${selector})`);
-      if (root.parentElement) remember(root, inherited.filter((on) => root.parentElement.closest(on)).map((on) => `${on} *`));
-      for (const el of isLive ? [root, ...root.querySelectorAll(isLive)] : []) {
+      const above = isInheritedLive && root.parentElement && root.parentElement.closest(isInheritedLive) ? root.parentElement : null;
+      if (above) remember(root, inheritedLive.map(isOn).filter((on) => above.closest(on)).map((on) => `${on} *`));
+      for (const el of isLive ? [...(root.matches(isLive) ? [root] : []), ...root.querySelectorAll(isLive)] : []) {
         // The root and body are not painted themselves; only what they pass on matters
-        remember(el, (isPaintable(el) ? live : live.filter(({ isInherited }) => isInherited)).map(({ selector }) => `:is(${selector})`).filter((on) => el.matches(on)));
+        remember(el, (isPaintable(el) ? live : inheritedLive).map(isOn).filter((on) => el.matches(on)));
       }
       // Rules we cannot read may color any state; large elements are not worth reading again for that
       for (const el of opaque ? [root, ...root.querySelectorAll(isAnyOf(PASSING_STATES))] : []) {
@@ -715,11 +720,18 @@ export function createDomInterpreter({ doc, win }) {
   }
 
   const matchToggles = () => {
-    const { toggleSelector } = pageStyles;
     if (!toggleSelector) return new Set();
     const html = doc.documentElement;
     return new Set([...(html.matches(toggleSelector) ? [html] : []), ...html.querySelectorAll(toggleSelector)]);
   };
+
+  /** Watches the `:checked` rules that are not among the `copied` state rules. */
+  function followToggles(copied) {
+    const selector = isAnyOf(pageStyles.toggleRules.filter(({ copy }) => !copied.has(copy)).map((rule) => rule.selector));
+    if (selector === toggleSelector) return;
+    toggleSelector = selector;
+    toggleMatches = matchToggles();
+  }
 
   /** The elements that a control turned on or off through a `:checked` rule our state rules cannot copy. */
   function takeToggled() {
@@ -733,7 +745,7 @@ export function createDomInterpreter({ doc, win }) {
   }
 
   function onStateEvent() {
-    if (!activeTheme || !pageStyles || (readInState.size === 0 && !pageStyles.toggleSelector)) return;
+    if (!activeTheme || !pageStyles || (readInState.size === 0 && !toggleSelector)) return;
     mayHaveChangedStates = true;
     scheduleFlush();
   }
@@ -787,7 +799,8 @@ export function createDomInterpreter({ doc, win }) {
         rootRepairedAt = Date.now();
         paintSheetsAndRoot(activeTheme, activeProfile, activeCustomCss);
       }
-      if (mayHaveChangedStates && doc.body) recolored.push(...takeEndedStates(), ...takeToggled());
+      // New styles replace the rules that are followed, so what the old ones noticed is taken first
+      if ((mayHaveChangedStates || rereadStyles) && doc.body) recolored.push(...takeEndedStates(), ...takeToggled());
       mayHaveChangedStates = false;
       const changedRules = switchedRules.splice(0);
       if (rereadStyles) changedRules.push(...rereadPageStyles());
@@ -838,11 +851,11 @@ export function createDomInterpreter({ doc, win }) {
   }
 
   /** The elements around `el` that a `:has()` in their selector could be looking at it from. */
-  function holdersAround(el, { holder, isSibling }) {
+  function holdersAround(el, { holder, sibling }) {
     const found = [];
     for (let up = el; up; up = up.parentElement) {
       if (up !== el && up.matches(`:is(${holder})`)) found.push(up);
-      for (let near = isSibling && up.previousElementSibling; near; near = near.previousElementSibling) {
+      for (let near = sibling && up.previousElementSibling; near; near = sibling === '~' && near.previousElementSibling) {
         if (near.matches(`:is(${holder})`)) found.push(near);
       }
     }

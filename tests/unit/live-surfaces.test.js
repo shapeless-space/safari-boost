@@ -82,10 +82,26 @@ test('vector paint: shades stay apart from a paint that follows the text color',
   assert.ok(inks[0] - inks[1] > 0.06 && inks[1] - inks[2] > 0.06, inks.join());
 });
 
+test('state rules report which rules they could copy completely', () => {
+  const rules = [
+    rule('.a:checked', { 'background-color': decl('#2196f3') }),
+    rule('.b:checked', { 'background-color': decl('var(--on)'), color: decl('#ffffff') }),
+    rule('.c:checked', { 'background-color': decl('color-mix(in srgb, red, blue)') }),
+  ];
+  assert.deepEqual([...compileStateRules(rules, obsidian, () => '').copied], [rules[0]]);
+  const many = Array.from({ length: 4001 }, () => rules[0]);
+  assert.equal(compileStateRules(many, obsidian, () => '').copied.size, 0, 'nothing is copied when the sheet is dropped');
+});
+
 test('state heads end at the element that must be in the state', () => {
   assert.equal(stateHead('.a .row:hover > .cell'), '.a .row:hover');
   assert.equal(stateHead('input.x:checked:not(.y) + b'), 'input.x:checked:not(.y)');
   assert.equal(stateHead('.f:has(:checked) b'), null);
+  // One of the alternatives has to match, so its own head is needed somewhere on the page
+  assert.equal(stateHead('.t:is(:where(.group):hover *)'), ':is(:where(.group):hover)');
+  assert.equal(stateHead(':is(.a:focus b, .c:hover) i'), ':is(.a:focus, .c:hover)');
+  assert.equal(stateHead('.t:is(.on, :hover)'), null);
+  assert.equal(stateHead('.t:not(:checked)'), null);
   assert.equal(stateHead('.hover\\:x b'), null);
 });
 
@@ -250,13 +266,15 @@ test('selector reach: a class or attribute only affects the elements its selecto
   assert.deepEqual(reach('input:not(:read-only)'), [['[readonly', true, null, null]]);
   assert.deepEqual(selectorReach('.f:has(.on) b'), [
     { token: '.f', self: false, within: 'b', beside: null },
-    { token: '.on', self: false, within: null, beside: null, above: { holder: '.f', isSibling: false, within: 'b', beside: null } },
+    { token: '.on', self: false, within: null, beside: null, above: { holder: '.f', sibling: null, within: 'b', beside: null } },
   ]);
   const above = (selector) => selectorReach(selector).filter((entry) => entry.above).map(({ token, above }) => [token, ...Object.values(above)]);
-  assert.deepEqual(above('.f:not(:has(.on))'), [['.on', '.f', false, null, null]]);
-  assert.deepEqual(above('.f:not(.x:has(.on))'), [['.on', '.f', false, null, null]]);
-  assert.deepEqual(above(':is(.f):has(.on, + .b)'), [['.on', ':is(.f)', false, null, null], ['.b', ':is(.f)', true, null, null]]);
-  assert.deepEqual(above('.f:has(.on) + .g'), [['.on', '.f', false, null, '.g']]);
+  assert.deepEqual(above('.f:not(:has(.on))'), [['.on', '.f', null, null, null]]);
+  assert.deepEqual(above('.f:not(.x:has(.on))'), [['.on', '.f', null, null, null]]);
+  assert.deepEqual(above('.f:is(.a, :has(.on))'), [['.on', '.f:is(.a, *)', null, null, null]]);
+  assert.deepEqual(above('.f:has(~ .on)'), [['.on', '.f', '~', null, null]]);
+  assert.deepEqual(above(':is(.f):has(.on, + .b)'), [['.on', ':is(.f)', null, null, null], ['.b', ':is(.f)', '+', null, null]]);
+  assert.deepEqual(above('.f:has(.on) + .g'), [['.on', '.f', null, null, '.g']]);
   assert.deepEqual(reach('.f:not(:has(.on))').filter(([token, self]) => token === '.on' && self), []);
 });
 
@@ -404,6 +422,8 @@ test('images loading and reverted pages never trigger a style re-read', () => {
 
 test('a rule applies at rest when its state is negated, and not when it needs the state', () => {
   assert.deepEqual(restingTargets('.a:not(:hover), .b:hover, .c:not(.x):not(:focus, .y) b, .d > ::before'), ['.a', '.c:not(.x) b', '.d >*']);
+  // `:placeholder-shown` is not the `::placeholder` element; cutting there leaves an open bracket
+  assert.deepEqual(restingTargets('.a:not(:placeholder-shown) ~ b, .c::placeholder'), ['.a:not(:placeholder-shown) ~ b', '.c']);
 });
 
 test('a page that keeps removing our stylesheet is not fought forever, and revert stops all listening', () => {

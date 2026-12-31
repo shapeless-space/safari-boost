@@ -82,10 +82,11 @@ function takeHas(compound) {
     const arg = name ? compound.slice(i + name.length + 1, end - 1) : '';
     if (name === ':has') inside.push(...splitSelectorList(arg));
     else if (name && arg.includes(':has(')) {
-      const nested = takeHas(arg);
-      inside.push(...nested.inside);
-      if (nested.outside.trim()) outside += `${name}(${nested.outside})`;
-      if (name !== ':not' && nested.holder.trim()) holder += `${name}(${nested.holder})`;
+      const nested = splitSelectorList(arg).map(takeHas);
+      const rest = nested.map((part) => part.outside).filter((part) => part.trim());
+      inside.push(...nested.flatMap((part) => part.inside));
+      if (rest.length > 0) outside += `${name}(${rest.join(', ')})`;
+      if (name !== ':not') holder += `${name}(${nested.map((part) => part.holder).join(', ')})`;
     } else {
       const text = compound.slice(i, name ? end : compound[i] === '\\' ? i + 2 : i + 1);
       outside += text;
@@ -98,6 +99,12 @@ function takeHas(compound) {
   return { outside, inside, holder: holder || '*' };
 }
 
+/** How a `:has()` argument looks sideways: at the next sibling, at any later one, or not at all. */
+const siblingsOf = (arg) => {
+  const [, first, rest] = /^\s*([+~]?)([^]*)$/.exec(arg);
+  return first === '+' && /[+~]/.test(rest) ? '~' : first || null;
+};
+
 const joinCompounds = (compounds) =>
   compounds.map(({ combinator, text }, i) => (i === 0 ? text : combinator === ' ' ? ` ${text}` : ` ${combinator} ${text}`)).join('');
 
@@ -105,7 +112,8 @@ const joinCompounds = (compounds) =>
  * For each class and attribute in one selector (not a list): `self` when the changed element can be
  * the match, `within` selects matches below it, `beside` selects matches among and below its siblings,
  * and `above` describes matches of `:has()`, which are found from a holder around the changed element:
- * `{ holder, isSibling, within, beside }`, where `isSibling` also allows holders before it, and
+ * `{ holder, sibling, within, beside }`, where `sibling` also allows the holder right before it (`+`)
+ * or any before it (`~`), and
  * `within` or `beside` select the matches from the holder when it is not the match itself.
  */
 export function selectorReach(selector) {
@@ -124,7 +132,7 @@ export function selectorReach(selector) {
         self: false,
         within: null,
         beside: null,
-        above: { holder, isSibling: /^\s*[+~]/.test(arg), within, beside },
+        above: { holder, sibling: siblingsOf(arg), within, beside },
       }))
     );
     if (target !== null) {

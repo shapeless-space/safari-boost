@@ -141,8 +141,8 @@ export const restingTargets = (selectorList) =>
     .map((selector) => (/(^|[\s>+~])$/.test(selector) ? `${selector}*` : selector));
 
 const HAS_CHECKED_RE = /:checked(?![\w-])/;
-// What the copied state rules cannot express: they only carry plain colors
-const PICTURE_RE = /^(?:background-image|box-shadow):(?!\s*(?:none|initial)?\s*$)/;
+// Copied state rules carry plain colors only: no images, shadows, or borders that appear
+const UNCOPIED_RE = /^(?:(?:background-image|box-shadow):(?!\s*(?:none|initial)?\s*$)|.*-(?:width|style):)/;
 
 /** Each selector of a list that needs a state to match, as `{ selector, head }` (see `stateHead`). */
 const stateTargets = (selectorList) =>
@@ -158,7 +158,7 @@ export function readPageStyles(doc) {
   const rulesByMedia = new Map();
   const containerRules = [];
   const stateRules = [];
-  const toggleSelectors = [];
+  const toggleRules = [];
   const reachByToken = new Map();
   const pseudoHosts = new Set();
   let opaque = false;
@@ -207,16 +207,17 @@ export function readPageStyles(doc) {
         const content = rule.style.getPropertyValue('content');
         if (colors.length > 0) indexReach(selector, setsColorVars);
         if (content) indexPseudoHosts(selector);
+        const copy = { selector, declarations, conditions, localVars };
         if (colors.length > 0 || content) {
+          const canCopy = !content && !setsColorVars && !colors.some((color) => UNCOPIED_RE.test(color));
           const isInherited = setsColorVars || Boolean(declarations.color);
           addColorRule([...conditions, selector, ...colors, content].join('\n'), { selector, isInherited }, conditions);
           for (const target of stateTargets(selector)) {
             stateRules.push({ ...target, isInherited });
-            const isCopied = !setsColorVars && !colors.some((color) => PICTURE_RE.test(color));
-            if (!isCopied && HAS_CHECKED_RE.test(target.selector)) toggleSelectors.push(target.selector);
+            if (HAS_CHECKED_RE.test(target.selector)) toggleRules.push({ selector: target.selector, copy: canCopy ? copy : null });
           }
         }
-        if (Object.keys(declarations).length > 0) rules.push({ selector, declarations, conditions, localVars });
+        if (Object.keys(declarations).length > 0) rules.push(copy);
         if (rule.cssRules && rule.cssRules.length > 0) readRules(rule.cssRules, conditions, selector);
       } else if (rule.type === RULE_TYPE.IMPORT) {
         const layer = typeof rule.layerName === 'string' ? [`@layer ${rule.layerName}`.trim()] : [];
@@ -243,5 +244,5 @@ export function readPageStyles(doc) {
   const sheets = new Set(pageSheets(doc));
   for (const sheet of sheets) readSheet(sheet, []);
   const pseudoHostSelector = isAnyOf(Array.from(pseudoHosts));
-  return Object.freeze({ sheets, rules, colorRules, rulesByMedia, containerRules, stateRules, toggleSelector: isAnyOf(toggleSelectors), reachByToken, pseudoHostSelector, opaque, version: pageStylesVersion(doc) });
+  return Object.freeze({ sheets, rules, colorRules, rulesByMedia, containerRules, stateRules, toggleRules, reachByToken, pseudoHostSelector, opaque, version: pageStylesVersion(doc) });
 }

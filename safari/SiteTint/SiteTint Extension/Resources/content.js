@@ -2471,6 +2471,7 @@ function createDomInterpreter({ doc, win }) {
   let internalMutation = false;
   const restyledNodes = new Set();
   const readInState = new Map();
+  let toggleSelector = '';
   let toggleMatches = new Set();
   let mayHaveChangedStates = false;
   let inlineRepaints = new WeakMap();
@@ -2683,6 +2684,7 @@ function createDomInterpreter({ doc, win }) {
     for (const el of Array.from(mappedElements)) releaseElement(el);
     snapshots = new WeakMap();
     readInState.clear();
+    toggleSelector = '';
     toggleMatches = new Set();
   }
 
@@ -2862,7 +2864,6 @@ function createDomInterpreter({ doc, win }) {
     stylesReadAt = Date.now();
     pageStyles = readPageStyles(doc);
     stateProps = statePropsOf(pageStyles.rules);
-    toggleMatches = matchToggles();
     watchMedia();
   }
 
@@ -2955,9 +2956,10 @@ function createDomInterpreter({ doc, win }) {
     hasUnsampledStates = false;
     const rootStyle = win.getComputedStyle(doc.documentElement);
     const lookup = (name) => (rootStyle && rootStyle.getPropertyValue ? rootStyle.getPropertyValue(name) : '');
-    const { css } = compileStateRules(pageStyles.rules, activeTheme, lookup, sampleResting);
+    const { css, copied } = compileStateRules(pageStyles.rules, activeTheme, lookup, sampleResting);
     upsertStyle(doc, STYLE_IDS.stateReset, css ? compileStateResetCss(stateProps) : '', { first: true });
     upsertStyle(doc, STYLE_IDS.state, css);
+    followToggles(copied);
   }
 
   /** The page's state rules that are on for some element right now, out of possibly thousands. */
@@ -2977,19 +2979,22 @@ function createDomInterpreter({ doc, win }) {
    * read below `roots`, with the selectors that matched, to read them again once one stops matching.
    */
   function noteReadStates(roots) {
-    const { stateRules, toggleSelector, opaque } = pageStyles;
+    const { stateRules, opaque } = pageStyles;
     const remember = (el, held) => {
       if (held.length > 0) readInState.set(el, new Set([...(readInState.get(el) || []), ...held]));
     };
     const live = stateRules.length > 0 ? liveStateRules() : [];
+    const isOn = ({ selector }) => `:is(${selector})`;
     const isLive = isAnyOf(live.map(({ selector }) => selector));
+    const inheritedLive = live.filter(({ isInherited }) => isInherited);
+    const isInheritedLive = isAnyOf(inheritedLive.map(({ selector }) => selector));
     for (const root of roots) {
       // What is on above the root can reach it by inheritance
-      const inherited = live.filter(({ isInherited }) => isInherited).map(({ selector }) => `:is(${selector})`);
-      if (root.parentElement) remember(root, inherited.filter((on) => root.parentElement.closest(on)).map((on) => `${on} *`));
-      for (const el of isLive ? [root, ...root.querySelectorAll(isLive)] : []) {
+      const above = isInheritedLive && root.parentElement && root.parentElement.closest(isInheritedLive) ? root.parentElement : null;
+      if (above) remember(root, inheritedLive.map(isOn).filter((on) => above.closest(on)).map((on) => `${on} *`));
+      for (const el of isLive ? [...(root.matches(isLive) ? [root] : []), ...root.querySelectorAll(isLive)] : []) {
         // The root and body are not painted themselves; only what they pass on matters
-        remember(el, (isPaintable(el) ? live : live.filter(({ isInherited }) => isInherited)).map(({ selector }) => `:is(${selector})`).filter((on) => el.matches(on)));
+        remember(el, (isPaintable(el) ? live : inheritedLive).map(isOn).filter((on) => el.matches(on)));
       }
       // Rules we cannot read may color any state; large elements are not worth reading again for that
       for (const el of opaque ? [root, ...root.querySelectorAll(isAnyOf(PASSING_STATES))] : []) {
@@ -3011,11 +3016,18 @@ function createDomInterpreter({ doc, win }) {
   }
 
   const matchToggles = () => {
-    const { toggleSelector } = pageStyles;
     if (!toggleSelector) return new Set();
     const html = doc.documentElement;
     return new Set([...(html.matches(toggleSelector) ? [html] : []), ...html.querySelectorAll(toggleSelector)]);
   };
+
+  /** Watches the `:checked` rules that are not among the `copied` state rules. */
+  function followToggles(copied) {
+    const selector = isAnyOf(pageStyles.toggleRules.filter(({ copy }) => !copied.has(copy)).map((rule) => rule.selector));
+    if (selector === toggleSelector) return;
+    toggleSelector = selector;
+    toggleMatches = matchToggles();
+  }
 
   /** The elements that a control turned on or off through a `:checked` rule our state rules cannot copy. */
   function takeToggled() {
@@ -3029,7 +3041,7 @@ function createDomInterpreter({ doc, win }) {
   }
 
   function onStateEvent() {
-    if (!activeTheme || !pageStyles || (readInState.size === 0 && !pageStyles.toggleSelector)) return;
+    if (!activeTheme || !pageStyles || (readInState.size === 0 && !toggleSelector)) return;
     mayHaveChangedStates = true;
     scheduleFlush();
   }
@@ -3083,7 +3095,8 @@ function createDomInterpreter({ doc, win }) {
         rootRepairedAt = Date.now();
         paintSheetsAndRoot(activeTheme, activeProfile, activeCustomCss);
       }
-      if (mayHaveChangedStates && doc.body) recolored.push(...takeEndedStates(), ...takeToggled());
+      // New styles replace the rules that are followed, so what the old ones noticed is taken first
+      if ((mayHaveChangedStates || rereadStyles) && doc.body) recolored.push(...takeEndedStates(), ...takeToggled());
       mayHaveChangedStates = false;
       const changedRules = switchedRules.splice(0);
       if (rereadStyles) changedRules.push(...rereadPageStyles());
@@ -3134,11 +3147,11 @@ function createDomInterpreter({ doc, win }) {
   }
 
   /** The elements around `el` that a `:has()` in their selector could be looking at it from. */
-  function holdersAround(el, { holder, isSibling }) {
+  function holdersAround(el, { holder, sibling }) {
     const found = [];
     for (let up = el; up; up = up.parentElement) {
       if (up !== el && up.matches(`:is(${holder})`)) found.push(up);
-      for (let near = isSibling && up.previousElementSibling; near; near = near.previousElementSibling) {
+      for (let near = sibling && up.previousElementSibling; near; near = sibling === '~' && near.previousElementSibling) {
         if (near.matches(`:is(${holder})`)) found.push(near);
       }
     }
@@ -3826,10 +3839,11 @@ function takeHas(compound) {
     const arg = name ? compound.slice(i + name.length + 1, end - 1) : '';
     if (name === ':has') inside.push(...splitSelectorList(arg));
     else if (name && arg.includes(':has(')) {
-      const nested = takeHas(arg);
-      inside.push(...nested.inside);
-      if (nested.outside.trim()) outside += `${name}(${nested.outside})`;
-      if (name !== ':not' && nested.holder.trim()) holder += `${name}(${nested.holder})`;
+      const nested = splitSelectorList(arg).map(takeHas);
+      const rest = nested.map((part) => part.outside).filter((part) => part.trim());
+      inside.push(...nested.flatMap((part) => part.inside));
+      if (rest.length > 0) outside += `${name}(${rest.join(', ')})`;
+      if (name !== ':not') holder += `${name}(${nested.map((part) => part.holder).join(', ')})`;
     } else {
       const text = compound.slice(i, name ? end : compound[i] === '\\' ? i + 2 : i + 1);
       outside += text;
@@ -3842,6 +3856,12 @@ function takeHas(compound) {
   return { outside, inside, holder: holder || '*' };
 }
 
+/** How a `:has()` argument looks sideways: at the next sibling, at any later one, or not at all. */
+const siblingsOf = (arg) => {
+  const [, first, rest] = /^\s*([+~]?)([^]*)$/.exec(arg);
+  return first === '+' && /[+~]/.test(rest) ? '~' : first || null;
+};
+
 const joinCompounds = (compounds) =>
   compounds.map(({ combinator, text }, i) => (i === 0 ? text : combinator === ' ' ? ` ${text}` : ` ${combinator} ${text}`)).join('');
 
@@ -3849,7 +3869,8 @@ const joinCompounds = (compounds) =>
  * For each class and attribute in one selector (not a list): `self` when the changed element can be
  * the match, `within` selects matches below it, `beside` selects matches among and below its siblings,
  * and `above` describes matches of `:has()`, which are found from a holder around the changed element:
- * `{ holder, isSibling, within, beside }`, where `isSibling` also allows holders before it, and
+ * `{ holder, sibling, within, beside }`, where `sibling` also allows the holder right before it (`+`)
+ * or any before it (`~`), and
  * `within` or `beside` select the matches from the holder when it is not the match itself.
  */
 function selectorReach(selector) {
@@ -3868,7 +3889,7 @@ function selectorReach(selector) {
         self: false,
         within: null,
         beside: null,
-        above: { holder, isSibling: /^\s*[+~]/.test(arg), within, beside },
+        above: { holder, sibling: siblingsOf(arg), within, beside },
       }))
     );
     if (target !== null) {
@@ -3930,7 +3951,7 @@ const hasStateSelector = (selector) => (selector.match(STATE_RE) || []).some(isS
 
 /** The selector of the element that a pseudo-element belongs to. */
 const hostSelector = (selector) =>
-  selector.replace(/(^|[^\\])::?(?:before|after|first-line|first-letter|placeholder|marker)\b.*$/, '$1').trim();
+  selector.replace(/(^|[^\\])::?(?:before|after|first-line|first-letter|placeholder|marker)(?![\w-]).*$/, '$1').trim();
 
 /** The selector without its states and pseudo-element: what it matches when nobody interacts. */
 const restingSelector = (selector) =>
@@ -3963,7 +3984,8 @@ function skipBlock(text, open) {
 
 /**
  * The start of a selector up to the element that must be in a state, as `.row:hover` in
- * `.row:hover .cell`; null when the state only occurs inside brackets.
+ * `.row:hover .cell`, or that element's own selector when it is inside `:is()`. Null when the
+ * selector can match without any such element, or when the state is inside `:not()` or `:has()`.
  */
 function stateHead(selector) {
   let isFound = false;
@@ -3972,8 +3994,14 @@ function stateHead(selector) {
     const ch = selector[i];
     if (isFound && /[\s>+~]/.test(ch)) return selector.slice(0, i);
     if (ch === '\\') i += 2;
-    else if (ch === '(' || ch === '[') i = skipBlock(selector, i);
-    else {
+    else if (ch === '(' || ch === '[') {
+      const end = skipBlock(selector, i);
+      if (!isFound && /:(?:is|where)$/.test(selector.slice(0, i))) {
+        const heads = splitSelectorList(selector.slice(i + 1, end - 1)).map(stateHead);
+        if (heads.length > 0 && heads.every(Boolean)) return `:is(${heads.join(', ')})`;
+      }
+      i = end;
+    } else {
       isFound = isFound || (ch === ':' && selector.slice(i).search(STATE_RE) === 0);
       i++;
     }
@@ -4104,14 +4132,17 @@ function remapStateColors(rule, stateParts, theme, lookup, sample) {
  * @param lookup resolves a custom property on the document root, or returns ''
  * @param sample describes one element matching a resting selector as
  *   `{ isInteractive, backdrop, color, ink }`, or returns null
- * @returns the stylesheet, and the properties that have at least one state rule
+ * @returns the stylesheet, the properties that have at least one state rule, and the state rules
+ *   whose colors were all `copied` into it; others have colors that depend on the element
  */
 function compileStateRules(rules, theme, lookup, sample = () => null) {
   const weakest = new Map();
+  const copied = new Set();
   const prepared = rules.map((rule) => {
     const parts = splitSelectorList(rule.selector);
     const stateParts = parts.filter(hasStateSelector);
     const colors = stateParts.length > 0 ? remapStateColors(rule, stateParts, theme, lookup, sample) : {};
+    if (stateParts.length > 0 && Object.keys(rule.declarations).every((prop) => colors[prop])) copied.add(rule);
     for (const prop of Object.keys(colors)) {
       const spec = Math.min(...stateParts.map(selectorSpecificity));
       weakest.set(prop, Math.min(spec, weakest.get(prop) ?? Infinity));
@@ -4148,8 +4179,8 @@ function compileStateRules(rules, theme, lookup, sample = () => null) {
   }
 
   return weakest.size === 0 || out.length > MAX_RULES
-    ? { css: '', props: new Set() }
-    : { css: out.join('\n'), props: new Set(weakest.keys()) };
+    ? { css: '', props: new Set(), copied: new Set() }
+    : { css: out.join('\n'), props: new Set(weakest.keys()), copied };
 }
 
 exports.statePropsOf = statePropsOf;
@@ -4310,8 +4341,8 @@ const restingTargets = (selectorList) =>
     .map((selector) => (/(^|[\s>+~])$/.test(selector) ? `${selector}*` : selector));
 
 const HAS_CHECKED_RE = /:checked(?![\w-])/;
-// What the copied state rules cannot express: they only carry plain colors
-const PICTURE_RE = /^(?:background-image|box-shadow):(?!\s*(?:none|initial)?\s*$)/;
+// Copied state rules carry plain colors only: no images, shadows, or borders that appear
+const UNCOPIED_RE = /^(?:(?:background-image|box-shadow):(?!\s*(?:none|initial)?\s*$)|.*-(?:width|style):)/;
 
 /** Each selector of a list that needs a state to match, as `{ selector, head }` (see `stateHead`). */
 const stateTargets = (selectorList) =>
@@ -4326,7 +4357,7 @@ function readPageStyles(doc) {
   const rulesByMedia = new Map();
   const containerRules = [];
   const stateRules = [];
-  const toggleSelectors = [];
+  const toggleRules = [];
   const reachByToken = new Map();
   const pseudoHosts = new Set();
   let opaque = false;
@@ -4375,16 +4406,17 @@ function readPageStyles(doc) {
         const content = rule.style.getPropertyValue('content');
         if (colors.length > 0) indexReach(selector, setsColorVars);
         if (content) indexPseudoHosts(selector);
+        const copy = { selector, declarations, conditions, localVars };
         if (colors.length > 0 || content) {
+          const canCopy = !content && !setsColorVars && !colors.some((color) => UNCOPIED_RE.test(color));
           const isInherited = setsColorVars || Boolean(declarations.color);
           addColorRule([...conditions, selector, ...colors, content].join('\n'), { selector, isInherited }, conditions);
           for (const target of stateTargets(selector)) {
             stateRules.push({ ...target, isInherited });
-            const isCopied = !setsColorVars && !colors.some((color) => PICTURE_RE.test(color));
-            if (!isCopied && HAS_CHECKED_RE.test(target.selector)) toggleSelectors.push(target.selector);
+            if (HAS_CHECKED_RE.test(target.selector)) toggleRules.push({ selector: target.selector, copy: canCopy ? copy : null });
           }
         }
-        if (Object.keys(declarations).length > 0) rules.push({ selector, declarations, conditions, localVars });
+        if (Object.keys(declarations).length > 0) rules.push(copy);
         if (rule.cssRules && rule.cssRules.length > 0) readRules(rule.cssRules, conditions, selector);
       } else if (rule.type === RULE_TYPE.IMPORT) {
         const layer = typeof rule.layerName === 'string' ? [`@layer ${rule.layerName}`.trim()] : [];
@@ -4411,7 +4443,7 @@ function readPageStyles(doc) {
   const sheets = new Set(pageSheets(doc));
   for (const sheet of sheets) readSheet(sheet, []);
   const pseudoHostSelector = isAnyOf(Array.from(pseudoHosts));
-  return Object.freeze({ sheets, rules, colorRules, rulesByMedia, containerRules, stateRules, toggleSelector: isAnyOf(toggleSelectors), reachByToken, pseudoHostSelector, opaque, version: pageStylesVersion(doc) });
+  return Object.freeze({ sheets, rules, colorRules, rulesByMedia, containerRules, stateRules, toggleRules, reachByToken, pseudoHostSelector, opaque, version: pageStylesVersion(doc) });
 }
 
 exports.pageStylesVersion = pageStylesVersion;

@@ -1121,6 +1121,45 @@ async function verifyRestingStatesE2e(browser) {
     });
     if (writes > 0) problems.push(`A click that changes no control must not repaint, saw ${writes} writes`);
 
+    // Rules that a copied state rule cannot express are followed too
+    await page.evaluate(() => { for (const id of ['local', 'mixed', 'ticked', 'edged']) document.getElementById(id).click(); });
+    await settle();
+    await blue('track-local', 'Switch with a variable set on its own container');
+    await blue('track-mixed', 'Switch with a color we cannot parse');
+    const drawn = await page.evaluate(() => ({
+      tick: getComputedStyle(document.getElementById('tick'), '::before').color,
+      edge: getComputedStyle(document.getElementById('edge')).borderTopColor,
+    }));
+    if (lch(drawn.tick).L < 0.6) problems.push(`Check mark must be visible: ${drawn.tick}`);
+    if (lch(drawn.edge).L > 0.6) problems.push(`Border that appears must be themed: ${drawn.edge}`);
+    // The last change lands together with a new stylesheet, and without any event
+    await page.evaluate(() => {
+      document.getElementById('local').checked = false;
+      document.head.append(Object.assign(document.createElement('style'), { textContent: 'input:checked + .extra { --x: red }' }));
+    });
+    await settle();
+    await same('track-local', 'lane-off', 'Unchecked by script while a stylesheet arrives');
+
+    // Rules after one with `:placeholder-shown`
+    const restingTile = await bg('tile');
+    await page.hover('#tile-2');
+    await page.evaluate(() => document.getElementById('tile-2').setAttribute('style', 'background: #fffffe'));
+    await settle();
+    await page.evaluate(() => document.getElementById('tile-2').removeAttribute('style'));
+    await settle();
+    await page.hover();
+    await settle();
+    await same('tile-2', restingTile, 'Read while hovered, after a :placeholder-shown rule');
+    await page.evaluate(() => document.getElementById('night').classList.add('night'));
+    await settle();
+    if ((await bg('tile')) === restingTile) problems.push('A class toggle must reach rules after a :placeholder-shown rule');
+    await page.evaluate(() => {
+      const css = '.late-in > input:not(:placeholder-shown) ~ label { color: #333333; } .late { background: #ffffff; color: #222222; }';
+      document.head.append(Object.assign(document.createElement('style'), { textContent: css }));
+    });
+    await settle();
+    if (lch(await bg('late')).L > 0.5) problems.push(`Late stylesheet with a :placeholder-shown rule: ${await bg('late')}`);
+
     const icon = await page.evaluate(() => Array.from(document.querySelectorAll('#icon path'), (el) => getComputedStyle(el).fill));
     if (Math.abs(lch(icon[0]).L - lch(icon[1]).L) < 0.06) problems.push(`Two-tone icon merged: ${icon}`);
 

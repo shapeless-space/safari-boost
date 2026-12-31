@@ -34,6 +34,20 @@
       .before:has(+ .bad) { background: #0b57d0; }
       .after { background: #ffffff; }
       .field:has(.bad) + .after { background: #0b57d0; }
+      /* As in Bootstrap; every rule after it must still count */
+      .floating > input:focus:not(:placeholder-shown) ~ label { color: #333333; }
+      .tile { background: #ffffff; }
+      .night .floating > input:not(:placeholder-shown) ~ label { color: #0b57d0; }
+      .night .tile { background: #ffe08a; }
+      .tile:hover { background: #ffe08a; }
+      .local { --on: #0b57d0; }
+      .lane { background: #cccccc; }
+      .local input:checked + .lane { background: var(--on); }
+      .mixed:checked + .lane { background: color-mix(in srgb, #0b57d0, #0b57d0); }
+      .tick::before { content: ""; color: #222222; }
+      input:checked + .tick::before { content: "✓"; }
+      .edge { border: 0 solid #eeeeee; }
+      input:checked + .edge { border-width: 3px; }
       .painted { background: #ffffff; color: #111111; }
     </style>
   </head>
@@ -53,6 +67,12 @@
     <div class="switch"><span id="knob-off" class="knob">Off</span></div>
     <div id="app" style="padding: 8px"><div id="card" class="card" onclick="this.classList.toggle('on')">Card</div>
       <div id="card-2" class="card">Card</div><p id="elsewhere">Elsewhere</p></div>
+    <div id="night"><div id="tile" class="tile">Tile</div></div><div id="tile-2" class="tile">Tile</div>
+    <div class="local"><input id="local" type="checkbox" /><span id="track-local" class="lane">Local</span></div>
+    <div><input id="mixed" class="mixed" type="checkbox" /><span id="track-mixed" class="lane">Mixed</span></div>
+    <div><input id="ticked" type="checkbox" /><span id="tick" class="tick">Tick</span></div>
+    <div><input id="edged" type="checkbox" /><span id="edge" class="edge">Edge</span></div>
+    <div><span id="lane-off" class="lane">Off</span></div><div id="late" class="late">Late</div>
     <svg id="icon" width="20" height="20" style="color: #222222"><path fill="currentColor" d="M0 0h9v9z" /><path fill="#444" d="M9 9h9v9z" /></svg>
     <div id="nested" class="nested">Nested</div>
     <div id="painted" class="painted" style="background: #fff3c4">Painted</div>
